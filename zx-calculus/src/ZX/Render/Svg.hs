@@ -3,7 +3,7 @@
 module ZX.Render.Svg
   ( renderSvg
   , Frame (..), fitFrame, unit
-  , Mark (..), Look (..), renderSvgWith
+  , Mark (..), Look (..), renderSvgWith, svgBoxes
   ) where
 
 import qualified Data.Map.Strict as M
@@ -11,6 +11,7 @@ import Text.Printf (printf)
 import ZX.Diagram
 import ZX.Layout
 import ZX.Phase
+import ZX.Render.Labels hiding (height, width)
 
 renderSvg :: Layout -> Diagram -> String
 renderSvg ps = renderSvgWith (Look (fitFrame ps) M.empty Nothing []) ps
@@ -40,12 +41,12 @@ renderSvgWith :: Look -> Layout -> Diagram -> String
 renderSvgWith look ps d = unlines $
   [ printf "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 %.0f %.0f\" width=\"%.0f\" height=\"%.0f\" font-family=\"sans-serif\" text-anchor=\"middle\">" w h w h
   , "<rect width=\"100%\" height=\"100%\" fill=\"#ffffff\"/>" ]
-  ++ map edgeLine (edges d) ++ map edgeLabel (edges d) ++ map node (nodes d) ++ loop ++ ["</svg>"]
+  ++ map edgeLine (edges d) ++ map node (nodes d) ++ map drawLabel (labelsOf look ps d) ++ loop ++ ["</svg>"]
   where
     w = frameWidth (frame look) * unit
     h = frameHeight (frame look) * unit
     at n = scale (M.findWithDefault (0, 0) n ps)
-    scale (x, y) = ((x - left (frame look)) * unit, (y - top (frame look)) * unit)
+    scale = toPixels look
     bend = bends ps d
 
     loop = [ printf "<path d=\"M%s Z\" fill=\"#d97706\" fill-opacity=\"0.12\" stroke=\"#d97706\" stroke-width=\"2\" stroke-dasharray=\"4 4\"/>" (unwords (map corner (lasso look)))
@@ -77,29 +78,114 @@ renderSvgWith look ps d = unlines $
     markColour m = case m of { Selected -> "#d97706"; Accepts -> "#16a34a"; Refuses -> "#dc2626" }
 
     -- Several loops on one node are nested.
-    loopRadius :: EdgeId -> NodeId -> Double
-    loopRadius e a = 22 + 7 * fromIntegral (length [() | (f, Edge p q _) <- incident a d, p == q, f < e])
-
-    edgeLabel (e, edge@(Edge a b _)) = text (x + 9) (y - 6) 11 "#777777" (show e)
-      where (x1, y1) = at a
-            (x2, y2) = at b
-            (cx, cy) = controlOf e edge
-            (x, y) | a == b = (x1 + loopRadius e a, y1 - 2 * loopRadius e a)
-                   | otherwise = ((x1 + 2 * cx + x2) / 4, (y1 + 2 * cy + y2) / 4)
+    loopRadius = loopSize d
 
     node (n, v) = case v of
-      Input q    -> text (x - 28) (y + 5) 13 "#333333" ("in " ++ show q) ++ dot ++ ring n x y 8
-      Output q   -> text (x + 30) (y + 5) 13 "#333333" ("out " ++ show q) ++ dot ++ ring n x y 8
+      Input _    -> dot ++ ring n x y 8
+      Output _   -> dot ++ ring n x y 8
       Spider c p ->
-        let label = if isZero p then "" else prettyPhase p
-            rx = max 16 (4.2 * fromIntegral (length label) + 6) :: Double
+        let rx = pillRadius p
             fill = case c of { Z -> "#b7e4c0"; X -> "#f2a19b" } :: String
-        in printf "<rect x=\"%.1f\" y=\"%.1f\" width=\"%.1f\" height=\"32\" rx=\"16\" fill=\"%s\" stroke=\"#333333\" stroke-width=\"1.5\"/>" (x - rx) (y - 16) (2 * rx) fill
-           ++ text x (y + 5) 13 "#111111" label ++ text (x + 20) (y + 26) 11 "#777777" (show n) ++ ring n x y rx
+        in printf "<rect data-node=\"%s\" x=\"%.1f\" y=\"%.1f\" width=\"%.1f\" height=\"32\" rx=\"16\" fill=\"%s\" stroke=\"#333333\" stroke-width=\"1.5\"/>" (show n) (x - rx) (y - 16) (2 * rx) fill
+           ++ (if fitsInside p then write "phase" x y 13 "#111111" (phaseText p) else "") ++ ring n x y rx
       where (x, y) = at n
-            dot = printf "<circle cx=\"%.1f\" cy=\"%.1f\" r=\"3.5\" fill=\"#333333\"/>" x y
+            dot = printf "<circle data-node=\"%s\" cx=\"%.1f\" cy=\"%.1f\" r=\"3.5\" fill=\"#333333\"/>" (show n) x y
 
-    text :: Double -> Double -> Int -> String -> String -> String
-    text _ _ _ _ "" = ""
-    text x y size colour s =
-      printf "<text x=\"%.1f\" y=\"%.1f\" font-size=\"%d\" stroke=\"#ffffff\" stroke-width=\"%d\" paint-order=\"stroke\" fill=\"%s\">%s</text>" x y size (if size < 13 then 3 else 0 :: Int) colour s
+    drawLabel p = pointer ++ write "label" x y (fontOf k) (case k of { EdgeName _ -> "#777777"; NodeName _ -> "#777777"; _ -> "#111111" }) (labelText d k)
+      where
+        k = name p
+        (x, y) = centre (box p)
+        (ax, ay) = from p
+        pointer | apart p = printf "<path d=\"M%.1f %.1f L%.1f %.1f\" stroke=\"#bbbbbb\" stroke-width=\"1\"/>" ax ay x y
+                | otherwise = "" :: String
+
+    -- Centred on a point.
+    write :: String -> Double -> Double -> Int -> String -> String -> String
+    write _ _ _ _ _ "" = ""
+    write kind x y points colour s =
+      printf "<text class=\"%s\" x=\"%.1f\" y=\"%.1f\" font-size=\"%d\" stroke=\"#ffffff\" stroke-width=\"%d\" paint-order=\"stroke\" fill=\"%s\">%s</text>" kind x (y + 0.36 * fromIntegral points) points (if points < 13 then 3 else 0 :: Int) colour s
+
+-- Labels ------------------------------------------------------------------------
+
+data LabelKey = PhaseOf NodeId | WireEnd NodeId | NodeName NodeId | EdgeName EdgeId deriving (Eq, Show)
+
+labelText :: Diagram -> LabelKey -> String
+labelText d k = case k of
+  EdgeName e -> show e
+  NodeName n -> show n
+  WireEnd n  -> case lookupNode n d of
+    Just (Input q)  -> "in " ++ show q
+    Just (Output q) -> "out " ++ show q
+    _               -> ""
+  PhaseOf n  -> case lookupNode n d of
+    Just (Spider _ p) -> phaseText p
+    _                 -> ""
+
+fontOf :: LabelKey -> Int
+fontOf k = case k of { EdgeName _ -> 11; NodeName _ -> 11; _ -> 13 }
+
+phaseText :: Phase -> String
+phaseText p = if isZero p then "" else prettyPhase p
+
+-- | A longer phase goes next to its spider, so that spiders stay small.
+fitsInside :: Phase -> Bool
+fitsInside p = length (phaseText p) <= 4
+
+pillRadius :: Phase -> Double
+pillRadius p | fitsInside p = max 16 (4.2 * fromIntegral (length (phaseText p)) + 6)
+             | otherwise = 16
+
+toPixels :: Look -> Point -> Point
+toPixels look (x, y) = ((x - left (frame look)) * unit, (y - top (frame look)) * unit)
+
+-- | Several loops on one node are nested.
+loopSize :: Diagram -> EdgeId -> NodeId -> Double
+loopSize d e a = 22 + 7 * fromIntegral (length [() | (f, Edge p q _) <- incident a d, p == q, f < e])
+
+nodeBox :: Look -> Layout -> (NodeId, Node) -> Box
+nodeBox look ps (n, v) = case v of
+  Spider _ p -> Box at (2 * pillRadius p + 4) 36
+  _          -> Box at 9 9
+  where at = toPixels look (M.findWithDefault (0, 0) n ps)
+
+labelsOf :: Look -> Layout -> Diagram -> [Placed LabelKey]
+labelsOf look ps d = placeLabels area (map (nodeBox look ps) (nodes d)) (concat (M.elems lines'))
+  ([around (PhaseOf n) b [(0, -1), (0, 1), (1, -1), (-1, -1), (1, 1), (-1, 1)]
+     | (v@(n, Spider _ p), b) <- boxed, fst v == n, not (fitsInside p)]
+   ++ [around (WireEnd n) b (if isInput v then [(-1, 0), (0, -1), (0, 1)] else [(1, 0), (0, -1), (0, 1)])
+     | ((n, v), b) <- boxed, isEnd v]
+   ++ [around (NodeName n) b [(0.8, 1), (-0.8, 1), (0.8, -1), (-0.8, -1), (0, 1), (0, -1), (1, 0), (-1, 0)]
+     | ((n, Spider _ _), b) <- boxed]
+   ++ map edgeLabel (edges d))
+  where
+    boxed = [(v, nodeBox look ps v) | v <- nodes d]
+    isEnd v = case v of { Spider _ _ -> False; _ -> True }
+    isInput v = case v of { Input _ -> True; _ -> False }
+    w = frameWidth (frame look) * unit
+    h = frameHeight (frame look) * unit
+    area = Box (w / 2, h / 2) w h
+    sizeOf k = let points = fromIntegral (fontOf k) in (0.64 * points * fromIntegral (length (labelText d k)) + 3, points + 2)
+    around k (Box p bw bh) dirs = Label k (sizeOf k) p [beside p (bw, bh) (sizeOf k) 1 dir | dir <- dirs]
+
+    bend = bends ps d
+    lines' = M.fromList [(e, pointsOf (e, x)) | (e, x) <- edges d]
+    pointsOf (e, x@(Edge a b _))
+      | a == b = let { (cx, cy) = toPixels look (M.findWithDefault (0, 0) a ps); r = loopSize d e a }
+                 in [(cx + r * sin t, cy - r + r * cos t) | i <- [0 .. 40 :: Int], let t = fromIntegral i * pi / 20]
+      | otherwise = map (toPixels look) (curvePoints ps bend 40 (e, x))
+
+    -- Beside the line, near its middle first.
+    edgeLabel (e, _) = Label k (sizeOf k) (pts !! 20)
+      [ beside p (0, 0) (sizeOf k) 3 (s * ny, negate (s * nx))
+      | i <- [20, 16, 24, 12, 28, 8, 32], s <- [1, -1]
+      , let { p = pts !! i; (x1, y1) = pts !! (i - 1); (x2, y2) = pts !! (i + 1)
+            ; len = max 0.001 (sqrt ((x2 - x1) ** 2 + (y2 - y1) ** 2))
+            -- Run left to right, so that the first choice is above the line.
+            ; flipped = if x2 < x1 - 0.01 then -1 else 1
+            ; nx = flipped * (x2 - x1) / len; ny = flipped * (y2 - y1) / len } ]
+      where k = EdgeName e
+            pts = lines' M.! e
+
+-- | The boxes of the spiders and wire ends, and of the labels, in pixels.
+svgBoxes :: Look -> Layout -> Diagram -> ([Box], [(String, Box)])
+svgBoxes look ps d = (map (nodeBox look ps) (nodes d), [(labelText d (name p), box p) | p <- labelsOf look ps d])

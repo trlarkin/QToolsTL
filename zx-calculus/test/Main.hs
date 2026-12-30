@@ -20,7 +20,8 @@ import ZX.Interact
 import ZX.Layout
 import ZX.Parse (parseAngle)
 import ZX.Phase
-import ZX.Render.Svg (renderSvg)
+import ZX.Render.Labels (overlaps)
+import ZX.Render.Svg
 import ZX.Render.Text (drawText, renderText)
 import ZX.Render.Tikz (renderTikz)
 import ZX.Repl
@@ -50,7 +51,10 @@ main = defaultMain $ testGroup "zx-calculus"
       , testProperty "a saved derivation loads to the same diagram" savedRoundTrip
       , testProperty "undo and redo are inverse" undoRedo
       , testProperty "layout covers every node, apart, and keeps old ones still" layoutStable
-      , testProperty "every picture can be drawn" pictures ]
+      , testProperty "every picture can be drawn" pictures
+      , testProperty "labels never cover each other or a spider" labelsClear
+      , testProperty "terminal labels are all readable" terminalLabels
+      , testProperty "spiders are pushed apart" roomMade ]
   , testGroup "repl"
       [ testCase "two CNOTs cancel" replCancel
       , testCase "teleportation" replTeleport
@@ -518,7 +522,7 @@ slideSound :: Property
 slideSound = forAllBlind genSession $ \s ->
   let ps = S.places s
       spots = [((x1 + t * (x2 - x1)), (y1 + t * (y2 - y1))) | (x1, y1) <- M.elems ps, (x2, y2) <- M.elems ps, t <- [0, 0.4, 1, 1.4]]
-  in forAll (elements [n | (n, _) <- nodes (S.current s)]) $ \n -> forAll (elements spots) $ \p ->
+  in not (null (nodes (S.current s))) ==> forAll (elements [n | (n, _) <- nodes (S.current s)]) $ \n -> forAll (elements spots) $ \p ->
     let sl = slide (S.current s) ps n p
         later = preview n sl s
     in counterexample (show sl) $ case effect sl of
@@ -594,3 +598,27 @@ stepsTogether = do
   has "Not valid" (outs !! 5)
   has "fuse e3; fuse e4" (disk M.! "a.zx")
   outs !! 8 @?= "1.   fuse e3; fuse e4"
+
+-- Labels --------------------------------------------------------------------------
+
+-- | On random diagrams, squeezed so that labels have to compete for space.
+labelsClear :: Property
+labelsClear = forAll genDiagram $ \d -> forAll (choose (0.2, 1)) $ \squeeze ->
+  let ps = M.map (\(x, y) -> (x * squeeze, y * squeeze)) (layout d)
+      (spiders, texts) = svgBoxes (Look (fitFrame ps) M.empty Nothing []) ps d
+      clashes = [ (s, t) | (i, (s, a)) <- zip [0 :: Int ..] texts, (t, b) <- drop (i + 1) texts, overlaps a b ]
+             ++ [ (s, "a spider") | (s, a) <- texts, any (overlaps a) spiders ]
+  in clashes === []
+
+terminalLabels :: Property
+terminalLabels = forAllBlind genSession $ \s ->
+  case drawText (S.places s) (S.current s) of
+    Nothing -> property True
+    Just t  -> let found = words (map (\c -> if c `elem` "-|.:+\\/" then ' ' else c) t)
+               in conjoin [counterexample (show n ++ " in\n" ++ t) (show n `elem` found) | (n, _) <- nodes (S.current s)]
+
+roomMade :: Property
+roomMade = forAll (listOf1 ((,) <$> choose (0, 3) <*> choose (0, 2))) $ \pts ->
+  let after' = M.elems (makeRoom (M.fromList (zip (map mkNodeId [0 ..]) (take 12 pts))))
+  in counterexample (show after') $ and
+       [ abs (a - c) >= 0.43 || abs (b - e) >= 0.33 | (i, (a, b)) <- zip [0 :: Int ..] after', (c, e) <- drop (i + 1) after' ]

@@ -9,13 +9,13 @@ module ZX.Interact
 
 import Data.List (nub, partition, sort, sortOn)
 import qualified Data.Map.Strict as M
-import Data.Maybe (fromMaybe, listToMaybe)
+import Data.Maybe (listToMaybe)
 import ZX.Diagram
 import ZX.Layout
 import ZX.Phase
 import ZX.Rewrite
 import ZX.Rewrite.Text (sentence, touched)
-import ZX.Session (Session, moveNode, rewriteAll)
+import ZX.Session (Session, moveNode, rewriteAll, spaceOut)
 
 data Selection = OnNode NodeId | OnEdge EdgeId deriving (Eq, Show)
 
@@ -90,7 +90,7 @@ slide d ps n p = case nearest of
       _ -> Right ([], d)
 
     before m = let (x1, y1) = at m
-                   k = 0.36 / max 0.36 (apart start (at m))
+                   k = 0.44 / max 0.44 (apart start (at m))
                in (x1 + k * (fst start - x1), y1 + k * (snd start - y1))
     stuck m why = Slide (before m) (Stuck why)
 
@@ -147,9 +147,9 @@ tryAll rs d = either (Left . show) Right (foldl (\acc r -> acc >>= apply r) (Rig
 
 -- | The session as it would be if the pointer were let go now.
 preview :: NodeId -> Slide -> Session -> Session
-preview n s session = case effect s of
+preview n s session = spaceOut (case effect s of
   Change _ rs qs -> either (const session) (\s' -> foldr (uncurry moveNode) s' qs) (rewriteAll rs session)
-  _              -> moveNode n (spot s) session
+  _              -> moveNode n (spot s) session)
 
 -- Groups ------------------------------------------------------------------------
 
@@ -228,16 +228,6 @@ edgeAt ps d p = fst <$> listToMaybe (sortOn snd [(e, r) | (e, x) <- edges d, let
     gap e x@(Edge a b _)
       | a == b    = abs (apart p (M.findWithDefault (0, 0) a ps `minus` (0, 0.2)) - 0.2)
       | otherwise = minimum (map (apart p) (curvePoints ps bend 60 (e, x)))
-
--- | Evenly spaced in the curve's parameter, from 'edgeFrom' to 'edgeTo'.
-curvePoints :: Layout -> M.Map EdgeId Bend -> Int -> (EdgeId, Edge) -> [Point]
-curvePoints ps bend k (e, x@(Edge a b _)) = [curve (fromIntegral i / fromIntegral k) | i <- [0 .. k]]
-  where
-    (x1, y1) = M.findWithDefault (0, 0) a ps
-    (x2, y2) = M.findWithDefault (0, 0) b ps
-    (cx, cy) = control ps (fromMaybe 0 (M.lookup e bend)) x
-    curve t = ( (1 - t) * (1 - t) * x1 + 2 * t * (1 - t) * cx + t * t * x2
-              , (1 - t) * (1 - t) * y1 + 2 * t * (1 - t) * cy + t * t * y2 )
 
 plus, minus :: Point -> Point -> Point
 plus (a, b) (c, d) = (a + c, b + d)

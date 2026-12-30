@@ -28,6 +28,7 @@ library
                       ZX.Circuit.Matrix
                       ZX.Circuit.Convert
                       ZX.Layout
+                      ZX.Render.Labels
                       ZX.Render.Text
                       ZX.Render.Svg
                       ZX.Render.Tikz

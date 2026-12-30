@@ -42,3 +42,7 @@ The command line takes every command of the `zx` REPL, with the same history.
 
 `app/Main.hs` draws and passes on mouse events, using threepenny-gui.
 `ZX.Interact` in `zx-calculus` decides what they mean.
+
+Labels never cover each other or a spider. Where space is tight, a label moves
+and gets a thin grey line to what it names. Spiders that would land on top of
+each other are pushed apart. The placement code is `ZX.Render.Labels`.

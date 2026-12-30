@@ -1,7 +1,7 @@
 -- | A derivation in progress: a circuit, its diagram, and the rewrites done
 -- so far. The REPL uses it, and any other interface can.
 module ZX.Session
-  ( Session, start, circuit, current, places, tidy, moveNode
+  ( Session, start, circuit, current, places, tidy, moveNode, spaceOut
   , rewrite, rewriteAll, undo, redo, history
   , render, parse
   ) where
@@ -47,6 +47,10 @@ tidy s = s { now = (now s) { stagePlaces = layout (current s) } }
 -- a step in the history.
 moveNode :: NodeId -> Point -> Session -> Session
 moveNode n p s = s { now = (now s) { stagePlaces = M.adjust (const p) n (places s) } }
+
+-- | Push apart nodes that cover each other.
+spaceOut :: Session -> Session
+spaceOut s = s { now = (now s) { stagePlaces = makeRoom (places s) } }
 
 rewrite :: Rewrite -> Session -> Either RuleError Session
 rewrite r = rewriteAll [r]

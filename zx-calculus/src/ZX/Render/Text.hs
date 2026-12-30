@@ -6,6 +6,7 @@ import qualified Data.Map.Strict as M
 import ZX.Diagram
 import ZX.Layout
 import ZX.Phase
+import ZX.Render.Labels hiding (height, width)
 import ZX.Scalar
 
 -- | One line per node. @--@ is a plain edge and @~~@ is a Hadamard edge.
@@ -34,8 +35,19 @@ drawAt unit ps d
     ys = map snd (M.elems ps)
     scale (x, y) = ((x - minimum xs) * unit + 5, (y - minimum ys) * 4 + 1) :: Point
     at n = scale (M.findWithDefault (0, 0) n ps)
-    labels = [ (round y, round x - length s `div` 2, s) | (n, v) <- nodes d
-             , let { (x, y) = at n; s = label n v } ] :: [(Int, Int, String)]
+    -- Each label keeps to its node, or moves a little if another is there.
+    placed = placeLabels (Box (0, 0) 1e6 1e6) [] []
+      [ Label (label n v) (fromIntegral (length s + 1), 1) p
+          [(fst p + dx, snd p + dy) | dy <- [0, 1, -1], dx <- 0 : concat [[k, -k] | k <- [1 .. 6]]]
+      | (n, v) <- nodes d
+      , let { s = label n v; (x, y) = at n
+            ; p = (fromIntegral (round x - length s `div` 2 :: Int) + fromIntegral (length s) / 2, fromIntegral (round y :: Int)) } ]
+    raw = [ (round (snd c), round (fst c - fromIntegral (length s) / 2), s)
+          | q <- placed, let { c = centre (box q); s = name q } ] :: [(Int, Int, String)]
+    -- Moving a label can take it over the top or left border.
+    shiftX = max 0 (negate (minimum [c | (_, c, _) <- raw]))
+    shiftY = max 0 (negate (minimum [r | (r, _, _) <- raw]))
+    labels = [(r + shiftY, c + shiftX, s) | (r, c, s) <- raw]
     width = maximum [c + length s | (_, c, s) <- labels] + 1
     height = maximum (maximum [r | (r, _, _) <- labels] : [r | (r, _) <- M.keys lineCells])
     label n v = show n ++ " " ++ short v
@@ -46,7 +58,7 @@ drawAt unit ps d
     cell r c = M.findWithDefault (M.findWithDefault ' ' (r, c) lineCells) (r, c) labelCells
     labelCells = M.fromList [((r, c + i), ch) | (r, c, s) <- labels, (i, ch) <- zip [0 ..] s]
     bend = bends ps d
-    lineCells = M.fromListWith crossing (concat
+    lineCells = M.mapKeys (\(r, c) -> (r + shiftY, c + shiftX)) $ M.fromListWith crossing (concat
       [ stroke k (map (curve (at a) (scale (control ps (M.findWithDefault 0 e bend) x)) (at b)) [i / 200 | i <- [0 .. 200]])
       | (e, x@(Edge a b k)) <- edges d, a /= b ]) :: M.Map (Int, Int) Char
     crossing new old = if new == old then old else '+'

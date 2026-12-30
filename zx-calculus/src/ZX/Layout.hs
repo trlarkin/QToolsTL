@@ -1,5 +1,5 @@
 -- | Where to draw each node. A layout never affects what a diagram means.
-module ZX.Layout (Point, Layout, layout, relayout, Bend, bends, control) where
+module ZX.Layout (Point, Layout, layout, relayout, Bend, bends, control, curvePoints, clearSpot, makeRoom) where
 
 import Data.List (sortOn)
 import qualified Data.Map.Strict as M
@@ -90,6 +90,45 @@ control ps out (Edge a b _) = ((x1 + x2) / 2 + k * (y2 - y1), (y1 + y2) / 2 - k 
     (x1, y1) = M.findWithDefault (0, 0) a ps
     (x2, y2) = M.findWithDefault (0, 0) b ps
     k = 2 * out / max 0.01 (sqrt ((x2 - x1) ^ (2 :: Int) + (y2 - y1) ^ (2 :: Int)))
+
+-- | Evenly spaced in the curve's parameter, from 'edgeFrom' to 'edgeTo'.
+curvePoints :: Layout -> M.Map EdgeId Bend -> Int -> (EdgeId, Edge) -> [Point]
+curvePoints ps bend k (e, x@(Edge a b _)) = [curve (fromIntegral i / fromIntegral k) | i <- [0 .. k]]
+  where
+    (x1, y1) = M.findWithDefault (0, 0) a ps
+    (x2, y2) = M.findWithDefault (0, 0) b ps
+    (cx, cy) = control ps (M.findWithDefault 0 e bend) x
+    curve t = ( (1 - t) * (1 - t) * x1 + 2 * t * (1 - t) * cx + t * t * x2
+              , (1 - t) * (1 - t) * y1 + 2 * t * (1 - t) * cy + t * t * y2 )
+
+-- | The nearest place to a point where a node is clear of the others.
+clearSpot :: Layout -> Point -> Point
+clearSpot ps = freeSpot (0.5, 0.4) (M.elems ps)
+
+-- | Push nodes apart where one covers another. Everything further right moves
+-- along, so straight wires stay straight.
+makeRoom :: Layout -> Layout
+makeRoom = go (200 :: Int)
+  where
+    go 0 ps = ps
+    go k ps = case [(p, q) | (i, p) <- zip [0 :: Int ..] pts, q <- drop (i + 1) pts, close p q] of
+      []         -> ps
+      (p, q) : _ -> go (k - 1) (if abs (fst p - fst q) > 0.02 then widen p q ps else heighten p q ps)
+      where pts = M.elems ps
+    close (a, b) (c, e) = abs (a - c) < roomX - 0.001 && abs (b - e) < roomY - 0.001
+    roomX = 0.44
+    roomY = 0.34
+    widen p q = let (l, r) = (min (fst p) (fst q), max (fst p) (fst q))
+                in M.map (\(x, y) -> if x >= r then (x + roomX - (r - l), y) else (x, y))
+    heighten p q ps
+      | snd p == snd q = nudge q ps
+      | otherwise = let (t, b) = (min (snd p) (snd q), max (snd p) (snd q))
+                    in M.map (\(x, y) -> if y >= b then (x, y + roomY - (b - t)) else (x, y)) ps
+    -- Exactly on top of each other: move one of them.
+    nudge q ps = case [n | (n, p) <- M.toList ps, p == q] of
+      (_ : n : _) -> M.insert n (freeSpot (0.5, 0.4) (M.elems (M.delete n ps)) q) ps
+      _           -> M.map (\(x, y) -> if x > fst q then (x + roomX, y) else (x, y))
+                       (M.map (\p -> if p == q then (fst p + 0.001, snd p) else p) ps)
 
 -- | Distance from a point to a segment.
 distance :: Point -> Point -> Point -> Double

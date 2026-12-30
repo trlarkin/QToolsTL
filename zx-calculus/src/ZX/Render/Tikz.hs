@@ -7,6 +7,7 @@ import Text.Printf (printf)
 import ZX.Diagram
 import ZX.Layout
 import ZX.Phase
+import ZX.Render.Labels
 
 renderTikz :: Layout -> Diagram -> String
 renderTikz ps d = unlines $
@@ -15,7 +16,7 @@ renderTikz ps d = unlines $
   , "  Z/.style={zx, fill=green!25}, X/.style={zx, fill=red!35},"
   , "  hadamard/.style={blue, dashed}, port/.style={inner sep=0pt, minimum size=0pt}]" ]
   ++ map node (nodes d)
-  ++ map edge (edges d) ++ ["\\end{tikzpicture}"]
+  ++ map edge (edges d) ++ map outside labels ++ ["\\end{tikzpicture}"]
   where
     bend = bends ps d
     node (n, v) = printf "  \\node[%s] (%s) at (%.2f,%.2f) {%s};" style (show n) x (negate y) label
@@ -24,7 +25,17 @@ renderTikz ps d = unlines $
         (style, label) = case v of
           Input _    -> ("port", "")
           Output _   -> ("port", "")
-          Spider c p -> (show c, if isZero p then "" else "$" ++ texPhase p ++ "$")
+          Spider c p -> (show c, if isZero p || long p then "" else "$" ++ texPhase p ++ "$")
+
+    -- A long phase goes beside its spider. Sizes are in units of 1.5cm.
+    long p = length (prettyPhase p) > 4
+    labels = placeLabels (Box (0, 0) 1e6 1e6) [Box (at n) 0.42 0.38 | (n, _) <- nodes d]
+      (concat [curvePoints ps bend 40 x | x@(_, Edge a b _) <- edges d, a /= b])
+      [ Label (texPhase p) s (at n) [beside (at n) (0.42, 0.38) s 0.02 dir | dir <- [(0, -1), (0, 1), (1, -1), (-1, -1), (1, 1), (-1, 1)]]
+      | (n, Spider _ p) <- nodes d, long p, let s = (0.12 * fromIntegral (length (prettyPhase p)) + 0.06, 0.24) ]
+    at n = M.findWithDefault (0, 0) n ps
+    outside q = printf "  \\node[font=\\footnotesize, inner sep=0pt] at (%.2f,%.2f) {$%s$};" x (negate y) (name q)
+      where (x, y) = centre (box q)
     edge (e, Edge a b k) = printf "  \\draw[%s] (%s) %s (%s);" style (show a) path (show b)
       where
         style = case k of { Plain -> ""; Hadamard -> "hadamard" } :: String

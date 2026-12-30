@@ -17,7 +17,7 @@ import System.Timeout (timeout)
 import ZX.Diagram
 import ZX.Files (diskFiles)
 import ZX.Interact
-import ZX.Layout (Point)
+import ZX.Layout (Point, clearSpot)
 import ZX.Render.Svg
 import ZX.Render.Text (renderNode, renderScalar)
 import ZX.Repl
@@ -260,13 +260,13 @@ letGo s g = case pointer g of
     ns -> Just (Group ns) }
   Holding n _ _ False -> pure g { selected = Just (One (OnNode n)), splitOff = [] }
   Holding n _ q True
-    | arrange g -> place (S.moveNode n q)
+    | arrange g -> place (S.moveNode n (clearSpot (M.delete n (S.places s)) q))
     | otherwise -> case slide (S.current s) (S.places s) n q of
         Slide _ (Stuck why) -> pure g { messages = ("Not moved: " ++ why ++ ".") : messages g }
-        Slide p Rest -> place (S.moveNode n p)
+        sl@(Slide _ Rest) -> place (preview n sl)
         Slide _ (Change _ rs spots) -> do
           g' <- execute (renderStep rs) g
-          pure (refit g' { repl = mapSession (\x -> foldr (uncurry S.moveNode) x spots) (repl g') })
+          pure (refit g' { repl = mapSession (\x -> S.spaceOut (foldr (uncurry S.moveNode) x spots)) (repl g') })
   where place f = pure (refit g { repl = mapSession f (repl g) })
 
 -- | The session to draw, how to mark it, and a note under it. While a spider
