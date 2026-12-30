@@ -1,0 +1,37 @@
+cabal-version:      3.0
+name:               zx-calculus
+version:            0.1.0.0
+synopsis:           ZX diagrams that can only be changed by valid rewrites
+license:            BSD-3-Clause
+license-file:       LICENSE
+author:             trlarkin
+build-type:         Simple
+extra-doc-files:    README.md
+
+common shared
+    ghc-options:      -Wall
+    default-language: Haskell2010
+    build-depends:    base ^>=4.21.0.0, containers, qtools-common
+
+library
+    import:           shared
+    hs-source-dirs:   src
+    build-depends:    array
+    exposed-modules:  ZX.Phase
+                      ZX.Scalar
+                      ZX.Diagram
+                      ZX.Rewrite
+                      ZX.Semantics
+                      ZX.Circuit
+                      ZX.Circuit.Parser
+                      ZX.Circuit.Matrix
+                      ZX.Circuit.Convert
+    -- Hidden on purpose: it can edit a diagram without a rule.
+    other-modules:    ZX.Diagram.Internal
+
+test-suite zx-calculus-test
+    import:           shared
+    type:             exitcode-stdio-1.0
+    hs-source-dirs:   test
+    main-is:          Main.hs
+    build-depends:    zx-calculus, tasty, tasty-hunit, tasty-quickcheck, QuickCheck

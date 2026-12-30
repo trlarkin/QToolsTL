@@ -1,0 +1,15 @@
+cabal-version:      3.0
+name:               qtools-common
+version:            0.1.0.0
+synopsis:           Code shared by the tools in QToolsTL
+license:            BSD-3-Clause
+license-file:       LICENSE
+author:             trlarkin
+build-type:         Simple
+
+library
+    ghc-options:      -Wall
+    exposed-modules:  QTools.Common.Matrix
+    build-depends:    base ^>=4.21.0.0, array
+    hs-source-dirs:   src
+    default-language: Haskell2010

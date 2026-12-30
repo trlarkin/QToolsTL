@@ -1,0 +1,5 @@
+-- One package per tool, plus `common` for code that several tools share.
+packages:
+  .
+  common
+  zx-calculus
