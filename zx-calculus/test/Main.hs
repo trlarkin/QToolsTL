@@ -28,6 +28,7 @@ import ZX.Repl
 import ZX.Rewrite
 import ZX.Rewrite.Text
 import qualified ZX.Session as S
+import ZX.Scalar
 import ZX.Semantics (diagramMatrixAt)
 
 main :: IO ()
@@ -60,7 +61,8 @@ main = defaultMain $ testGroup "zx-calculus"
       , testCase "teleportation" replTeleport
       , testCase "unsaved steps and files are not lost silently" replGuards
       , testCase "an edited derivation with a bad step is refused" replTampered
-      , testCase "display setting" replDisplay ]
+      , testCase "display setting" replDisplay
+      , testCase "pictures show the scalar" scalarShown ]
   , testGroup "interaction"
       [ testProperty "sliding only offers valid changes" slideSound
       , testProperty "circling only offers valid changes" groupSound
@@ -493,6 +495,16 @@ replTampered = do
   has "Start with a circuit" (outs !! 1)
   has "e0~~n1" (outs !! 2)
   has "no such file" (outs !! 3)
+
+scalarShown :: Assertion
+scalarShown = do
+  let turn = phase (piTimes (1 / 4))
+  map (prettyScalar . sqrt2Pow) [0, 1, 2, 3, -1, -2, -3] @?= ["1", "√2", "2", "2√2", "1/√2", "1/2", "1/(2√2)"]
+  prettyScalar (sqrt2Pow (-1) <> phaseScalar (bitPhase (Bit "a") <> turn)) @?= "1/√2 · exp(i(aπ+π/4))"
+  (_, disk) <- play [] ["circuit " ++ teleportation, "export t.svg", "export t.tex", "circuit h 0", "export h.svg"]
+  has ">scalar = 1/2<" (disk M.! "t.svg")
+  has "scalar $=\\frac{1}{2}$" (disk M.! "t.tex")
+  has ">scalar = 1<" (disk M.! "h.svg")
 
 replDisplay :: Assertion
 replDisplay = do

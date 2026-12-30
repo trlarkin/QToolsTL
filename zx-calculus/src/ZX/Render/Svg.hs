@@ -12,9 +12,20 @@ import ZX.Diagram
 import ZX.Layout
 import ZX.Phase
 import ZX.Render.Labels hiding (height, width)
+import ZX.Scalar (prettyScalar)
 
+-- | The whole diagram, with its scalar underneath.
 renderSvg :: Layout -> Diagram -> String
-renderSvg ps = renderSvgWith (Look (fitFrame ps) M.empty Nothing []) ps
+renderSvg ps d = concat
+  [ printf "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 %.0f %.0f\" width=\"%.0f\" height=\"%.0f\">\n<rect width=\"100%%\" height=\"100%%\" fill=\"#ffffff\"/>\n" w h w h
+  , renderSvgWith (Look whole M.empty Nothing []) ps d
+  , printf "<text class=\"scalar\" x=\"16\" y=\"%.0f\" font-family=\"sans-serif\" font-size=\"14\" fill=\"#111111\">%s</text>\n</svg>\n" (h - 14) caption ]
+  where
+    whole = fitFrame ps
+    caption = "scalar = " ++ prettyScalar (scalar d)
+    -- The scalar has a strip of its own, so it cannot cover the diagram.
+    w = max (frameWidth whole * unit) (9 * fromIntegral (length caption) + 32)
+    h = frameHeight whole * unit + 30
 
 -- | The part of the layout to show, in layout units.
 data Frame = Frame { left, top, frameWidth, frameHeight :: Double } deriving (Eq, Show)

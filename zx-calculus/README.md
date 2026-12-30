@@ -31,7 +31,7 @@ is fine too, as in `:set display svg`.
 | `tikz` | TikZ code for LaTeX |
 | `off` | Nothing; type `show` when you want it |
 
-`export FILE.svg`, `.tex` or `.tikz` writes one picture.
+The scalar is under every picture and drawing. `export FILE.svg`, `.tex` or `.tikz` writes one picture.
 
 ## Saved derivations
 

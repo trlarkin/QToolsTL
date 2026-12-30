@@ -7,7 +7,8 @@ import Text.Printf (printf)
 import ZX.Diagram
 import ZX.Layout
 import ZX.Phase
-import ZX.Render.Labels
+import ZX.Render.Labels hiding (size)
+import ZX.Scalar
 
 renderTikz :: Layout -> Diagram -> String
 renderTikz ps d = unlines $
@@ -16,9 +17,11 @@ renderTikz ps d = unlines $
   , "  Z/.style={zx, fill=green!25}, X/.style={zx, fill=red!35},"
   , "  hadamard/.style={blue, dashed}, port/.style={inner sep=0pt, minimum size=0pt}]" ]
   ++ map node (nodes d)
-  ++ map edge (edges d) ++ map outside labels ++ ["\\end{tikzpicture}"]
+  ++ map edge (edges d) ++ map outside labels ++ [amount] ++ ["\\end{tikzpicture}"]
   where
     bend = bends ps d
+    amount = printf "  \\node[anchor=west] at (%.2f,%.2f) {scalar $=%s$};"
+      (minimum (0 : map fst (M.elems ps))) (negate (maximum (0 : map snd (M.elems ps)) + 0.7)) (texScalar (scalar d))
     node (n, v) = printf "  \\node[%s] (%s) at (%.2f,%.2f) {%s};" style (show n) x (negate y) label
       where
         (x, y) = M.findWithDefault (0, 0) n ps
@@ -48,6 +51,20 @@ renderTikz ps d = unlines $
         path | a == b    = "to[loop above]"
              | out == 0  = "--"
              | otherwise = printf "to[bend %s=%.0f]" (if out > 0 then "left" else "right" :: String) angle :: String
+
+-- | As in @\\frac{1}{2\\sqrt2}\\,e^{i(\\pi/4)}@.
+texScalar :: Scalar -> String
+texScalar (Scalar k p)
+  | isZero p  = size
+  | k == 0    = turn
+  | otherwise = size ++ "\\," ++ turn
+  where
+    turn = "e^{i(" ++ texPhase p ++ ")}"
+    size = if k >= 0 then root k else "\\frac{1}{" ++ root (negate k) ++ "}"
+    root n = case (n `div` 2, odd n) of
+      (0, True)  -> "\\sqrt2"
+      (m, False) -> show (2 ^ m :: Integer)
+      (m, True)  -> show (2 ^ m :: Integer) ++ "\\sqrt2"
 
 -- | Bits first, as in @a\\pi+\\pi/4@.
 texPhase :: Phase -> String
