@@ -94,7 +94,7 @@ slide d ps n p = case nearest of
                in (x1 + k * (fst start - x1), y1 + k * (snd start - y1))
     stuck m why = Slide (before m) (Stuck why)
 
-    onTop e m | not (isSpider m) = stuck m (show m ++ " is the end of the wire")
+    onTop _ m | not (isSpider m) = stuck m (show m ++ " is the end of the wire")
     onTop e m = case unhadamard e >>= \(pre, d1) -> (,) (pre ++ [Fuse e]) <$> tryAll [Fuse e] d1 of
       Right (rs, _) -> Slide (at m) (Change ("fuse " ++ show n ++ " and " ++ show m) rs [(min n m, at m)])
       Left why -> case effect (through e m (listToMaybe [f | (f, y) <- legs m, f /= e, far m y /= n]) (at m)) of
