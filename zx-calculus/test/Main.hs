@@ -37,7 +37,9 @@ main = defaultMain $ testGroup "zx-calculus"
       ([ testProperty (name ++ " keeps the matrix") (soundRule name) | name <- ruleNames ]
       ++ [ testProperty "any accepted move keeps the matrix, whatever ids it names" soundOnAnyMove
          , testCase "invalid moves are refused" refusals
-         , testCase "Hopf and pi-copy scalars" knownScalars ])
+         , testCase "Hopf and pi-copy scalars" knownScalars
+         , testProperty "actions change nothing but what they say" actionsTidy
+         , testCase "pi/2 spiders become a Hadamard" eulerExamples ])
   , testGroup "circuits"
       [ testProperty "conversion gives the circuit's unitary" conversion
       , testCase "each gate alone" eachGate
@@ -78,12 +80,13 @@ main = defaultMain $ testGroup "zx-calculus"
 -- Rules ---------------------------------------------------------------------
 
 ruleNames :: [String]
-ruleNames = [ "Fuse", "Unfuse", "RemoveIdentity", "InsertIdentity", "RemoveLoop"
-            , "ColourChange", "PiCopy", "CopyState", "Bialgebra", "Hopf"
-            , "GatherBialgebra", "GatherPi", "GatherStates", "AddPair" ]
+ruleNames =
+  [ "Fuse", "Unfuse", "RemoveIdentity", "InsertIdentity", "ColourChange", "CopyZero", "GatherZeros"
+  , "Bialgebra", "GatherBialgebra", "PiCopy", "GatherPi", "Euler", "GatherEuler", "RemoveScalar"
+  , "Hopf", "AddPair", "RemoveLoop", "CopyState", "GatherStates", "SwapState" ]
 
 ruleName :: Rewrite -> String
-ruleName = head' . words . show where head' = concat . take 1
+ruleName r = concat . take 1 . words $ case r of { Rule x -> show x; Action x -> show x }
 
 same :: Diagram -> Diagram -> Bool
 same a b = and [ approxEq (diagramMatrixAt o a) (diagramMatrixAt o b)
@@ -101,15 +104,16 @@ soundRule name = forAllBlind pick $ \(d, r) ->
     Right d' -> counterexample (show d') (checkDiagram d' === Right () .&&. same d d')
   where
     pick = do
-      d <- genDiagram >>= if name `elem` ["GatherBialgebra", "GatherPi", "GatherStates"] then spread else pure
+      d <- genDiagram >>= if name `elem` ["GatherBialgebra", "GatherPi", "GatherZeros", "GatherStates", "GatherEuler"] then spread else pure
       moves <- (\free -> validRewrites d ++ free ++ gathers d) <$> freeMoves d
-      case filter ((== name) . ruleName) moves of
+      case filter (\r -> ruleName r == name && not (isLeft (apply r d))) moves of
         [] -> pick
         rs -> (,) d <$> elements rs
 
 -- | Apply a rule that a gathering rule can reverse, if there is one.
 spread :: Diagram -> Gen Diagram
-spread d = case [d' | r <- validRewrites d, ruleName r `elem` ["Bialgebra", "PiCopy", "CopyState"], Right d' <- [apply r d]] of
+spread d = case [d' | r <- validRewrites d ++ [Rule (Euler e Z) | (e, _) <- edges d]
+                    , ruleName r `elem` ["Bialgebra", "PiCopy", "CopyState", "Euler"], Right d' <- [apply r d]] of
   [] -> pure d
   ds -> elements ds
 
@@ -117,15 +121,17 @@ spread d = case [d' | r <- validRewrites d, ruleName r `elem` ["Bialgebra", "PiC
 freeMoves :: Diagram -> Gen [Rewrite]
 freeMoves d = do
   unfuses <- mapM unfuse [n | (n, Spider _ _) <- nodes d]
-  pure ([InsertIdentity e c | (e, _) <- edges d, c <- [Z, X]] ++ unfuses)
-  where unfuse n = Unfuse n <$> sublistOf [e | (e, Edge a b _) <- incident n d, a /= b] <*> genPhase
+  pure ([Rule (f e c) | (e, _) <- edges d, c <- [Z, X], f <- [InsertIdentity, Euler]]
+        ++ [Rule (CopyZero e) | (e, _) <- edges d] ++ unfuses)
+  where unfuse n = (\es -> Rule . Unfuse n es) <$> sublistOf [e | (e, Edge a b _) <- incident n d, a /= b] <*> genPhase
 
--- | Every way to use a reverse rule, on groups of up to four spiders.
+-- | Every way to try a reverse rule, on groups of up to four spiders.
 gathers :: Diagram -> [Rewrite]
-gathers d = filter (\r -> either (const False) (const True) (apply r d)) candidates
-  where candidates = [GatherBialgebra ns | ns <- groups, length ns > 1] ++ map GatherStates groups
-               ++ [GatherPi n e | n <- spiders, (e, _) <- incident n d]
-               ++ [AddPair a b | a <- spiders, b <- spiders]
+gathers d = candidates
+  where candidates = [Rule (GatherBialgebra ns) | ns <- groups, length ns > 1] ++ map (Action . GatherStates) groups
+               ++ [Rule (GatherZeros ns p) | ns <- groups, p <- [zeroPhase, phase (piTimes (1 / 4))]]
+               ++ [Rule (GatherPi n e) | n <- spiders, (e, _) <- incident n d]
+               ++ [Action (AddPair a b) | a <- spiders, b <- spiders]
         spiders = [n | (n, Spider _ _) <- nodes d]
         groups = [ns | ns <- subsequences spiders, length ns <= 4, not (null ns)]
 
@@ -138,12 +144,22 @@ soundOnAnyMove = withNumTests 3000 $ forAll genDiagram $ \d -> forAll genMove $ 
   where
     node = mkNodeId <$> chooseInt (0, 9)
     edge = mkEdgeId <$> chooseInt (0, 9)
-    genMove = oneof
-      [ Fuse <$> edge, Unfuse <$> node <*> resize 3 (listOf edge) <*> genPhase
-      , RemoveIdentity <$> node, InsertIdentity <$> edge <*> elements [Z, X]
-      , RemoveLoop <$> edge, ColourChange <$> node, PiCopy <$> node <*> edge
-      , CopyState <$> edge, Bialgebra <$> edge, Hopf <$> edge <*> edge
-      , GatherBialgebra <$> some' node, GatherPi <$> node <*> edge, GatherStates <$> some' node, AddPair <$> node <*> node ]
+    genMove = anyRewrite node edge genPhase
+
+-- | Any rule or action, with ids and phases from these generators.
+anyRewrite :: Gen NodeId -> Gen EdgeId -> Gen Phase -> Gen Rewrite
+anyRewrite node edge angles = oneof
+  [ Rule <$> oneof
+      [ Fuse <$> edge, Unfuse <$> node <*> resize 3 (listOf edge) <*> angles
+      , RemoveIdentity <$> node, InsertIdentity <$> edge <*> colour, ColourChange <$> node
+      , CopyZero <$> edge, GatherZeros <$> group <*> angles
+      , Bialgebra <$> edge, GatherBialgebra <$> group, PiCopy <$> node <*> edge, GatherPi <$> node <*> edge
+      , Euler <$> edge <*> colour, GatherEuler <$> node, RemoveScalar <$> node ]
+  , Action <$> oneof
+      [ Hopf <$> edge <*> edge, AddPair <$> node <*> node, RemoveLoop <$> edge
+      , CopyState <$> edge, GatherStates <$> group, SwapState <$> node ] ]
+  where colour = elements [Z, X]
+        group = resize 4 (listOf1 node)
 
 genPhase :: Gen Phase
 genPhase = (<>) <$> angles <*> frequency [(3, pure zeroPhase), (1, bitPhase <$> elements testBits)]
@@ -177,32 +193,64 @@ refusals = do
       e = mkEdgeId
       n = mkNodeId
       no what r d = assertBool what (isLeft (apply r d))
-  no "fuse different colours" (Fuse (e 0)) (mk [z, x] [(0, 1, Plain)])
-  no "fuse along a Hadamard edge" (Fuse (e 0)) (mk [z, z] [(0, 1, Hadamard)])
-  no "fuse with an input" (Fuse (e 0)) (mk [z, Input 0] [(0, 1, Plain)])
-  no "fuse along a missing edge" (Fuse (e 9)) (mk [z] [])
-  no "remove a spider with a phase" (RemoveIdentity (n 0))
+  no "fuse different colours" (Rule $ Fuse (e 0)) (mk [z, x] [(0, 1, Plain)])
+  no "fuse along a Hadamard edge" (Rule $ Fuse (e 0)) (mk [z, z] [(0, 1, Hadamard)])
+  no "fuse with an input" (Rule $ Fuse (e 0)) (mk [z, Input 0] [(0, 1, Plain)])
+  no "fuse along a missing edge" (Rule $ Fuse (e 9)) (mk [z] [])
+  no "remove a spider with a phase" (Rule $ RemoveIdentity (n 0))
     (mk [zt, Input 0, Output 0] [(0, 1, Plain), (0, 2, Plain)])
-  no "remove a three-legged spider" (RemoveIdentity (n 0))
+  no "remove a three-legged spider" (Rule $ RemoveIdentity (n 0))
     (mk [z, Input 0, Output 0, Output 1] [(0, 1, Plain), (0, 2, Plain), (0, 3, Plain)])
-  no "Hopf on one colour" (Hopf (e 0) (e 1)) (mk [z, z] [(0, 1, Plain), (0, 1, Plain)])
-  no "Hopf with one edge twice" (Hopf (e 0) (e 0)) (mk [z, x] [(0, 1, Plain)])
-  no "bialgebra with a phase" (Bialgebra (e 0)) (mk [zt, x] [(0, 1, Plain)])
-  no "copy a T state" (CopyState (e 0)) (mk [zt, x, z] [(0, 1, Plain), (1, 2, Plain)])
-  no "recolour an output" (ColourChange (n 1)) (mk [z, Output 0] [(0, 1, Plain)])
+  no "Hopf on one colour" (Action $ Hopf (e 0) (e 1)) (mk [z, z] [(0, 1, Plain), (0, 1, Plain)])
+  no "Hopf with one edge twice" (Action $ Hopf (e 0) (e 0)) (mk [z, x] [(0, 1, Plain)])
+  no "bialgebra with a phase" (Rule $ Bialgebra (e 0)) (mk [zt, x] [(0, 1, Plain)])
+  no "copy a T state" (Action $ CopyState (e 0)) (mk [zt, x, z] [(0, 1, Plain), (1, 2, Plain)])
+  no "recolour an output" (Rule $ ColourChange (n 1)) (mk [z, Output 0] [(0, 1, Plain)])
 
 knownScalars :: Assertion
 knownScalars = do
   let t = phase (piTimes (1 / 4))
       d = mk [Input 0, Spider X piPhase, Spider Z t, Output 0]
              [(0, 1, Plain), (1, 2, Plain), (2, 3, Plain)]
-  case apply (PiCopy (mkNodeId 1) (mkEdgeId 1)) d of
+  case apply (Rule (PiCopy (mkNodeId 1) (mkEdgeId 1))) d of
     Left e   -> assertFailure (show e)
     Right d' -> do
       lookupNode (mkNodeId 2) d' @?= Just (Spider Z (phase (piTimes (-1 / 4))))
       assertBool "same matrix" (same d d')
   let h = mk [Spider Z zeroPhase, Spider X zeroPhase] [(0, 1, Plain), (0, 1, Plain)]
-  either (assertFailure . show) (assertBool "Hopf" . same h) (apply (Hopf (mkEdgeId 0) (mkEdgeId 1)) h)
+  either (assertFailure . show) (assertBool "Hopf" . same h) (apply (Action (Hopf (mkEdgeId 0) (mkEdgeId 1))) h)
+
+-- | An action's base rules add spiders and edges on the way. None may be left.
+actionsTidy :: Property
+actionsTidy = forAllBlind genDiagram $ \d ->
+  let same' r es' = case apply (Action r) d of
+        Left _   -> property True
+        Right d' -> counterexample (show (d, r, d')) (nodeIds d' === nodeIds d .&&. length (edges d') === es')
+      nodeIds = map fst . nodes
+      count = length (edges d)
+      spiders = [n | (n, Spider _ _) <- nodes d]
+  in conjoin ([same' (Hopf e f) (count - 2) | (e, _) <- edges d, (f, _) <- edges d, e < f]
+           ++ [same' (RemoveLoop e) (count - 1) | (e, _) <- edges d]
+           ++ [same' (AddPair a b) (count + 2) | a <- spiders, b <- spiders])
+
+-- | Both ways of writing a Hadamard with pi/2 spiders, scalars included.
+eulerExamples :: Assertion
+eulerExamples = do
+  let quarter k = Spider Z (phase (piTimes (k / 2)))
+      hadamard = mk [Input 0, Output 0] [(0, 1, Hadamard)]
+      hanging = mk [Input 0, Output 0, quarter 1, Spider X zeroPhase, quarter 1, quarter (-1)]
+                   [(0, 2, Plain), (2, 3, Plain), (3, 4, Plain), (4, 1, Plain), (3, 5, Plain)]
+      finish d = case validRewrites d of
+        rs | r : _ <- [x | x@(Rule (GatherEuler _)) <- rs] -> apply r d
+           | r : _ <- [x | x@(Rule (Fuse _)) <- rs]        -> apply r d >>= finish
+        _ -> Left (RuleError "stuck")
+  assertBool "same matrix" (same hanging hadamard)
+  case apply (Action (SwapState (mkNodeId 5))) hanging >>= finish of
+    Left e  -> assertFailure (show e)
+    Right d -> do
+      map snd (nodes d) @?= [Input 0, Output 0]
+      map (edgeKind . snd) (edges d) @?= [Hadamard]
+      scalar d @?= mempty
 
 -- Circuits --------------------------------------------------------------------
 
@@ -358,12 +406,7 @@ angleRoundTrip = forAll genAngle $ \a -> parseAngle (showAngle a) === Right a
 -- Session ---------------------------------------------------------------------
 
 genAnyRewrite :: Gen Rewrite
-genAnyRewrite = oneof
-  [ Fuse <$> edge, Unfuse <$> node <*> resize 3 (listOf edge) <*> ((<>) <$> (phase <$> genAngle) <*> genPhase)
-  , RemoveIdentity <$> node, InsertIdentity <$> edge <*> elements [Z, X]
-  , RemoveLoop <$> edge, ColourChange <$> node, PiCopy <$> node <*> edge
-  , CopyState <$> edge, Bialgebra <$> edge, Hopf <$> edge <*> edge
-      , GatherBialgebra <$> some' node, GatherPi <$> node <*> edge, GatherStates <$> some' node, AddPair <$> node <*> node ]
+genAnyRewrite = anyRewrite node edge ((<>) <$> (phase <$> genAngle) <*> genPhase)
   where node = mkNodeId <$> chooseInt (0, 99)
         edge = mkEdgeId <$> chooseInt (0, 99)
 
@@ -518,9 +561,6 @@ replDisplay = do
   has "<svg" (disk M.! "zx-view.svg")
   assertBool "tikz file" (M.member "p.tex" disk)
 
-some' :: Gen a -> Gen [a]
-some' = resize 4 . listOf1
-
 -- Sliding and circling ----------------------------------------------------------
 
 begin :: String -> S.Session
@@ -596,7 +636,7 @@ groupCases = do
     other -> assertFailure (show other)
   -- Bialgebra, then circle the result to get back.
   let b = begin "cx 0 1; cx 1 0; h 0"
-      spreadOut = either (error . show) id (S.rewrite (Bialgebra (mkEdgeId 2)) b)
+      spreadOut = either (error . show) id (S.rewrite (Rule (Bialgebra (mkEdgeId 2))) b)
       four = [n | (n, _) <- nodes (S.current spreadOut), n `notElem` map fst (nodes (S.current b))]
       back = [rs | (what, rs) <- groupMoves (S.current spreadOut) four, "in reverse" `isInfixOf` what]
   length back @?= 1

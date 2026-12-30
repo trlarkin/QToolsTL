@@ -45,7 +45,9 @@ rule again, so a file with an invalid step is refused.
 | --- | --- |
 | `ZX.Phase`, `ZX.Scalar` | Exact angles `a·π + b` and exact scalars `√2^k · exp(iφ)` |
 | `ZX.Diagram` | Read-only view of a diagram, and `build` |
-| `ZX.Rewrite` | The rules: `apply` and `validRewrites` |
+| `ZX.Rules` | The base rules, and the only code that edits a diagram |
+| `ZX.Actions` | Composite actions, each one a list of base rules |
+| `ZX.Rewrite` | Both together: `apply` and `validRewrites` |
 | `ZX.Session` | A derivation: circuit, current diagram, undo, redo, save and load |
 | `ZX.Interact` | What sliding a spider and circling a group mean, for `zx-gui` |
 | `ZX.Repl` | The commands. `app/Main.hs` adds the terminal. |
@@ -60,10 +62,27 @@ returns an error when a rule does not fit.
 
 ## Rules
 
-`Fuse`, `Unfuse`, `RemoveIdentity`, `InsertIdentity`, `RemoveLoop`,
-`ColourChange`, `PiCopy`, `CopyState`, `Bialgebra`, `Hopf`, and the last four
-in reverse: `GatherPi`, `GatherStates`, `GatherBialgebra`, `AddPair`. Each is an
-exact equation, global scalar included.
+`ZX.Rules` holds the base rules. Each is an exact equation, global scalar
+included, and works in both directions.
+
+| Equation | Rules |
+| --- | --- |
+| Fusion | `Fuse`, `Unfuse` |
+| Identity | `RemoveIdentity`, `InsertIdentity` |
+| Colour change | `ColourChange` |
+| Copy | `CopyZero`, `GatherZeros` |
+| Bialgebra | `Bialgebra`, `GatherBialgebra` |
+| Pi copy | `PiCopy`, `GatherPi` |
+| Euler decomposition of Ĥ | `Euler`, `GatherEuler` |
+| Scalars | `RemoveScalar` (a spider without legs is a number) |
+
+`ZX.Actions` builds everything else from these: `Hopf`, `AddPair` (Hopf in
+reverse), `RemoveLoop`, `CopyState` and `GatherStates` (which allow π states),
+and `SwapState` (a ±π/2 state in the other colour). An action only names base
+rules, so it cannot make a diagram wrong. `expand hopf e2 e5` lists them.
+
+The base set is small, but it has not been proved minimal. The Euler rule is needed: without it no sequence of the others turns
+π/2 spiders into a Hadamard (Duncan and Perdrix, arXiv:0902.0500).
 
 ## Circuits
 
@@ -105,4 +124,5 @@ undo, saved files, the pictures and the commands.
 ## References
 
 - J. van de Wetering, *ZX-calculus for the working quantum computer scientist*, arXiv:2012.13966
+- R. Duncan and S. Perdrix, *Graph states and the necessity of Euler decomposition*, arXiv:0902.0500
 - M. A. Nielsen and I. L. Chuang, *Quantum Computation and Quantum Information*, Fig. 4.9 (Toffoli circuit)

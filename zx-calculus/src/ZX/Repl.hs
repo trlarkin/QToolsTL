@@ -59,7 +59,7 @@ greeting :: String
 greeting = "ZX-calculus. Try: circuit h 0; cx 0 1\nType help for the commands, or quit to leave."
 
 commandNames :: [String]
-commandNames = map (concat . take 1 . words . fst) (commandHelp ++ ruleHelp)
+commandNames = map (concat . take 1 . words . fst) (commandHelp ++ ruleHelp ++ actionHelp)
 
 commandHelp :: [(String, String)]
 commandHelp =
@@ -75,6 +75,7 @@ commandHelp =
   , ("do 3", "apply a move from the last list")
   , ("undo", "take back a step, or several: undo 3")
   , ("redo", "do it again, or several: redo 3")
+  , ("expand hopf e2 e5", "list the base rules that an action stands for here")
   , ("history", "list the steps so far")
   , ("matrix", "print the diagram's matrix")
   , ("check", "compare the diagram with the circuit")
@@ -82,7 +83,8 @@ commandHelp =
   , ("quit", "leave") ]
 
 helpText :: String
-helpText = intercalate "\n" (["Commands"] ++ table commandHelp ++ ["", "Rules"] ++ table ruleHelp
+helpText = intercalate "\n" (["Commands"] ++ table commandHelp ++ ["", "Base rules"] ++ table ruleHelp
+                                   ++ ["", "Actions made of base rules"] ++ table actionHelp
                                    ++ ["", "States and measurements in a circuit"] ++ table circuitHelp)
   where table = map (\(a, b) -> "  " ++ pad 23 a ++ b)
 
@@ -104,6 +106,7 @@ data Command
   | Show | ShowSetting | SetDisplay Display | Tidy
   | Moves (Maybe Selection) | Do Int | Undo Int | Redo Int
   | History | Matrix | Check
+  | Expand Rewrite
   | Rewrite [Rewrite]
 
 command :: Parser Register Command
@@ -123,7 +126,7 @@ command = optional (symbol ':') *> (named <|> pure Blank) <* skipMany separator 
                                        <|> ShowSetting <$ eof))
       , ("moves", Moves <$> optionMaybe (OnNode <$> nodeId <|> OnEdge <$> edgeId))
       , ("do", Do <$> natural), ("undo", Undo <$> option 1 natural), ("redo", Redo <$> option 1 natural)
-      , ("history", pure History), ("matrix", pure Matrix), ("check", pure Check) ]
+      , ("history", pure History), ("expand", Expand <$> oneRewrite), ("matrix", pure Matrix), ("check", pure Check) ]
     keyword k = try (word >>= \w -> if w == k then pure () else parserZero) <?> k
     file = dropWhileEnd isSpace <$> many1 anyChar <?> "file name"
 
@@ -163,6 +166,9 @@ runLine files repl0 line = either say run (runParse command noRegister line)
                 | otherwise -> say ("Give a number from 1 to " ++ show (length ms) ++ ".")
       Undo k -> withSession $ travel "undo" S.undo k
       Redo k -> withSession $ travel "redo" S.redo k
+      Expand r -> withSession $ \s -> case baseRules r (S.current s) of
+        Left e   -> say ("Not valid: " ++ show e ++ ".")
+        Right rs -> say (numberedLines (map (renderRewrite . Rule) rs))
       History -> withSession $ \s -> say $ case S.history s of
         [] -> "No steps yet."
         rs -> numberedLines (map renderStep rs)

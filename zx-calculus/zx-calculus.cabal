@@ -16,11 +16,13 @@ common shared
 library
     import:           shared
     hs-source-dirs:   src
-    build-depends:    array, parsec, directory
+    build-depends:    array, parsec, transformers, directory
     exposed-modules:  ZX.Phase
                       ZX.Parse
                       ZX.Scalar
                       ZX.Diagram
+                      ZX.Rules
+                      ZX.Actions
                       ZX.Rewrite
                       ZX.Semantics
                       ZX.Circuit

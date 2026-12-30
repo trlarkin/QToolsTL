@@ -24,11 +24,12 @@ movesAt :: Diagram -> Selection -> [Rewrite]
 movesAt d s = case s of
   OnNode n -> filter ((n `elem`) . touched d) (validRewrites d)
   OnEdge e -> filter ((e `elem`) . edgesOf) (validRewrites d)
-              ++ [InsertIdentity e c | Just _ <- [lookupEdge e d], c <- [Z, X]]
+              ++ [Rule (InsertIdentity e c) | Just _ <- [lookupEdge e d], c <- [Z, X]]
+              ++ [Rule (Euler e c) | Just (Edge _ _ Hadamard) <- [lookupEdge e d], c <- [Z, X]]
   where
     edgesOf r = case r of
-      Fuse e -> [e]; RemoveLoop e -> [e]; CopyState e -> [e]; Bialgebra e -> [e]
-      PiCopy _ e -> [e]; Hopf e f -> [e, f]
+      Rule (Fuse e) -> [e]; Rule (Bialgebra e) -> [e]; Rule (PiCopy _ e) -> [e]
+      Action (RemoveLoop e) -> [e]; Action (CopyState e) -> [e]; Action (Hopf e f) -> [e, f]
       _ -> []
 
 -- Sliding ---------------------------------------------------------------------
@@ -86,7 +87,7 @@ slide d ps n p = case nearest of
     -- A two-legged spider can carry a Hadamard on its edge to its other side.
     unhadamard e = case lookupEdge e d of
       Just x | edgeKind x == Hadamard, length (legs n) == 2, degree n d == 2
-        -> either (Left . show) (\d' -> Right ([ColourChange n], d')) (apply (ColourChange n) d)
+        -> either (Left . show) (\d' -> Right ([Rule (ColourChange n)], d')) (apply (Rule (ColourChange n)) d)
       _ -> Right ([], d)
 
     before m = let (x1, y1) = at m
@@ -95,7 +96,7 @@ slide d ps n p = case nearest of
     stuck m why = Slide (before m) (Stuck why)
 
     onTop _ m | not (isSpider m) = stuck m (show m ++ " is the end of the wire")
-    onTop e m = case unhadamard e >>= \(pre, d1) -> (,) (pre ++ [Fuse e]) <$> tryAll [Fuse e] d1 of
+    onTop e m = case unhadamard e >>= \(pre, d1) -> (,) (pre ++ [Rule (Fuse e)]) <$> tryAll [Rule (Fuse e)] d1 of
       Right (rs, _) -> Slide (at m) (Change ("fuse " ++ show n ++ " and " ++ show m) rs [(min n m, at m)])
       Left why -> case effect (through e m (listToMaybe [f | (f, y) <- legs m, f /= e, far m y /= n]) (at m)) of
         Change what _ _ -> Slide (before m) (Stuck ("keep going to " ++ what))
@@ -113,16 +114,16 @@ slide d ps n p = case nearest of
       (Just (Spider c a), Just (Spider c' b), Just x)
         | edgeKind x == Hadamard -> Left ("the Hadamard on " ++ show e ++ " is in the way")
         | two, isZero a, Just g <- f, all ((/= m) . far n . snd) back ->
-            Right ("move " ++ show n ++ " past " ++ show m, [RemoveIdentity n, InsertIdentity g c], [(nextNodeId d1, q)])
+            Right ("move " ++ show n ++ " past " ++ show m, map Rule [RemoveIdentity n, InsertIdentity g c], [(nextNodeId d1, q)])
         | c == c', Just g <- f -> Right
             ( "pass " ++ both ++ ", which commute"
-            , [Fuse e, Unfuse (min n m) (map fst extras ++ [g]) a]
+            , map Rule [Fuse e, Unfuse (min n m) (map fst extras ++ [g]) a]
             , [(min n m, at m), (nextNodeId d1, q)] )
         | c == c' -> Left (show m ++ " has no other leg to move onto")
-        | two, isFlip a -> Right (piText a n m, [PiCopy n e], [])
-        | degree m d1 == 2, isFlip b -> Right (piText b m n, [PiCopy m e], [])
-        | isState n a || isState m b -> Right ("copy the state through", [CopyState e], [])
-        | isZero a, isZero b -> Right ("pass " ++ both ++ " by bialgebra", [Bialgebra e], [])
+        | two, isFlip a -> Right (piText a n m, [Rule (PiCopy n e)], [])
+        | degree m d1 == 2, isFlip b -> Right (piText b m n, [Rule (PiCopy m e)], [])
+        | isState n a || isState m b -> Right ("copy the state through", [Action (CopyState e)], [])
+        | isZero a, isZero b -> Right ("pass " ++ both ++ " by bialgebra", [Rule (Bialgebra e)], [])
         | otherwise -> Left ("no rule takes " ++ phased c a ++ " through " ++ phased c' b)
       _ -> Left (show m ++ " is the end of the wire")
       where
@@ -170,17 +171,18 @@ groupMoves d group = nubOn snd (concat
   , [ (sentence' "use bialgebra in reverse", rs) | Just rs <- [reverseBialgebra] ]
   , [ (sentence d r, [r]) | r <- gathered, works [r] ]
   , [ (sentence d r, [r]) | r <- validRewrites d, within d r, not (isColour r) ]
-  , whole ("change all colours") [ColourChange n | n <- spiders]
-  , [ (sentence d r, [r]) | [a, b] <- [spiders], let r = AddPair a b, works [r] ] ])
+  , whole ("change all colours") [Rule (ColourChange n) | n <- spiders]
+  , [ (sentence d r, [r]) | [a, b] <- [spiders], let r = Action (AddPair a b), works [r] ] ])
   where
     sentence' what = what ++ " on " ++ unwords (map show spiders)
     spiders = [n | n <- sort (nub group), Just (Spider _ _) <- [lookupNode n d]]
     works rs = either (const False) (const True) (tryAll rs d)
     whole what rs = [(what, rs) | length rs > 1, works rs]
-    isColour r = case r of { ColourChange _ -> True; _ -> False }
-    isFuse r = case r of { Fuse _ -> True; _ -> False }
+    isColour r = case r of { Rule (ColourChange _) -> True; _ -> False }
+    isFuse r = case r of { Rule (Fuse _) -> True; _ -> False }
     simplifying r = case r of
-      Fuse _ -> True; RemoveLoop _ -> True; Hopf _ _ -> True; RemoveIdentity _ -> True
+      Rule (Fuse _) -> True; Rule (RemoveIdentity _) -> True; Rule (GatherEuler _) -> True
+      Rule (RemoveScalar _) -> True; Action (RemoveLoop _) -> True; Action (Hopf _ _) -> True
       _ -> False
     within d' r = all (`elem` spiders) (touched d' r)
     -- Each of these rules removes a node or an edge, so this ends.
@@ -189,8 +191,8 @@ groupMoves d group = nubOn snd (concat
               ((r, d'') : _) -> r : go d''
               [] -> []
 
-    gathered = GatherStates spiders : concat
-      [ [GatherPi n e | (e, x) <- incident n d
+    gathered = Action (GatherStates spiders) : concat
+      [ [Rule (GatherPi n e) | (e, x) <- incident n d
                       , all (`elem` spiders) [v | (f, y) <- incident n d, f /= e, v <- [edgeFrom y, edgeTo y]]
                       , edgeFrom x /= edgeTo x, degree n d > 1 ]
       | n <- spiders ]
@@ -203,9 +205,9 @@ groupMoves d group = nubOn snd (concat
       where
         (zs, xs) = partition isZ spiders
         isZ n = case lookupNode n d of { Just (Spider Z _) -> True; _ -> False }
-        rs = concatMap prepare spiders ++ [GatherBialgebra spiders]
+        rs = concatMap prepare spiders ++ [Rule (GatherBialgebra spiders)]
         prepare n = case lookupNode n d of
-          Just (Spider _ a) | not (isZero a) || length out /= 1 -> [Unfuse n out a]
+          Just (Spider _ a) | not (isZero a) || length out /= 1 -> [Rule (Unfuse n out a)]
           _ -> []
           where out = [e | (e, Edge a' b' _) <- incident n d, not (all (`elem` spiders) [a', b'])]
 

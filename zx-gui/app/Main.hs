@@ -21,7 +21,7 @@ import ZX.Layout (Point, clearSpot)
 import ZX.Render.Svg
 import ZX.Render.Text (renderNode, renderScalar)
 import ZX.Repl
-import ZX.Rewrite (Rewrite (ColourChange))
+import ZX.Rewrite (Rewrite (..), Rule (ColourChange))
 import ZX.Rewrite.Text (renderStep, sentence)
 import qualified ZX.Session as S
 
@@ -138,8 +138,11 @@ page gui w = void $ do
           heading "Examples" bs
         (Just s, Just (One x)) -> do
           let d = S.current s
-          bs <- moveButtons [(sentence d r, [r]) | r <- movesAt d x]
-          top' <- heading (describe d x) bs
+              buttonsFor keep = moveButtons [(sentence d r, [r]) | r <- movesAt d x, keep r]
+          title' <- heading (describe d x) []
+          base <- titled "Base rules" =<< buttonsFor isBase
+          composite <- titled "Actions made of base rules" =<< buttonsFor (not . isBase)
+          let top' = title' ++ base ++ composite
           extra <- case x of
             OnNode n | Just (Spider _ _) <- lookupNode n d -> splitForm g d n
             _ -> pure []
@@ -165,6 +168,9 @@ page gui w = void $ do
                              ++ (if unsaved (repl g) then ", not saved" else "")) [list]
                <*> pure [amount]
       void $ element side # set children (parts ++ steps)
+
+    titled label body = if null body then pure [] else heading label body
+    isBase r = case r of { Rule _ -> True; Action _ -> False }
 
     heading label body = do
       h <- UI.h3 # set text label
@@ -225,7 +231,7 @@ page gui w = void $ do
     (Just s, Just (One (OnNode n))) | Just (Spider _ _) <- lookupNode n (S.current s) -> do
       g' <- if arrange g
         then pure g { messages = "Turn off Arrange to change colours." : messages g }
-        else liftIO (execute (renderStep [ColourChange n]) g)
+        else liftIO (execute (renderStep [Rule (ColourChange n)]) g)
       g' <$ drawAll g'
     _ -> pure g
   on UI.leave canvas $ const $ change $ \g -> case pointer g of
