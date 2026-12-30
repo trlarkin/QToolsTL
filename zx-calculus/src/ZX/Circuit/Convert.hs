@@ -1,36 +1,48 @@
 -- | Circuits to ZX diagrams, with exact scalars.
-module ZX.Circuit.Convert (fromCircuit) where
+module ZX.Circuit.Convert (fromCircuit, fromCircuitPlaced) where
 
 import qualified Data.Map.Strict as M
 import ZX.Circuit
 import ZX.Diagram (checkDiagram)
 import ZX.Diagram.Internal
+import ZX.Layout (Layout)
 import ZX.Phase
 import ZX.Scalar
 
--- | The open end of each qubit's wire, and whether a Hadamard is waiting to
--- go on its next edge.
-type Wires = M.Map Int (NodeId, EdgeKind)
+-- | One qubit's wire: its open end, whether a Hadamard is waiting to go on its
+-- next edge, and the next free column in the drawing.
+data Wire = Wire { end :: NodeId, pending :: EdgeKind, column :: Int }
+
+data State = State { diagram :: Diagram, wires :: M.Map Int Wire, places :: Layout }
 
 fromCircuit :: Circuit -> Either String Diagram
-fromCircuit circ@(Circuit n gs) = do
-  checkCircuit circ
-  let start = foldl addInput (emptyDiagram, M.empty) [0 .. n - 1]
-      (wired, wires) = foldl (flip gate) start gs
-      d = foldl (addOutput wires) wired [0 .. n - 1]
-  checkDiagram d
-  pure d
-  where
-    addInput (d, w) q = let (v, d') = addNode (Input q) d in (d', M.insert q (v, Plain) w)
-    addOutput w d q = let (v, d') = addNode (Output q) d
-                          (end, k) = w M.! q
-                      in addEdge end v k d'
+fromCircuit = fmap fst . fromCircuitPlaced
 
-type State = (Diagram, Wires)
+-- | Also place the nodes as in the circuit: qubits are rows, time runs right.
+fromCircuitPlaced :: Circuit -> Either String (Diagram, Layout)
+fromCircuitPlaced circ@(Circuit n gs) = do
+  checkCircuit circ
+  let start = foldl addInput (State emptyDiagram M.empty M.empty) [0 .. n - 1]
+      wired = foldl (flip gate) start gs
+      lastColumn = maximum (1 : map column (M.elems (wires wired)))
+      done = foldl (addOutput lastColumn) wired [0 .. n - 1]
+  checkDiagram (diagram done)
+  pure (diagram done, places done)
+  where
+    addInput st q =
+      let (v, d) = addNode (Input q) (diagram st)
+      in State d (M.insert q (Wire v Plain 1) (wires st)) (place v 0 q (places st))
+    addOutput c st q =
+      let (v, d) = addNode (Output q) (diagram st)
+          w = wires st M.! q
+      in st { diagram = addEdge (end w) v (pending w) d, places = place v c q (places st) }
+
+place :: NodeId -> Int -> Int -> Layout -> Layout
+place v c q = M.insert v (fromIntegral c, fromIntegral q)
 
 gate :: Gate -> State -> State
 gate g st = case g of
-  H q       -> fmap (M.adjust (fmap (joinKinds Hadamard)) q) st
+  H q       -> st { wires = M.adjust (\w -> w { pending = joinKinds Hadamard (pending w) }) q (wires st) }
   PauliX q  -> spider X piPhase q st
   PauliZ q  -> spider Z piPhase q st
   -- Ŷ = i X̂ Ẑ
@@ -40,22 +52,33 @@ gate g st = case g of
   Rx t q    -> scaled (scaleAngle (-1 / 2) t) (spider X (phase t) q st)
   CX a b    -> link Plain (Z, a) (X, b) st
   CZ a b    -> link Hadamard (Z, a) (Z, b) st
-  Swap a b  -> let (d, w) = st in (d, M.insert a (w M.! b) (M.insert b (w M.! a) w))
+  Swap a b  -> let w = wires (align a b st)
+               in st { wires = M.insert a (w M.! b) (M.insert b (w M.! a) w) }
   CCX a b c -> foldl (flip gate) st (toffoli a b c)
-  where scaled t (d, w) = (multiply (phaseScalar (phase t)) d, w)
+  where scaled t st' = st' { diagram = multiply (phaseScalar (phase t)) (diagram st') }
 
 -- | Add a spider to a wire.
 spider :: Colour -> Phase -> Int -> State -> State
-spider c p q (d, w) = (addEdge end v k d', M.insert q (v, Plain) w)
-  where (v, d') = addNode (Spider c p) d
-        (end, k) = w M.! q
+spider c p q st = State (addEdge (end w) v (pending w) d)
+                        (M.insert q (Wire v Plain (column w + 1)) (wires st))
+                        (place v (column w) q (places st))
+  where (v, d) = addNode (Spider c p) (diagram st)
+        w = wires st M.! q
+
+-- | Give two qubits, and those between them, the same next column, so that a
+-- vertical edge does not cross a spider.
+align :: Int -> Int -> State -> State
+align a b st = st { wires = M.mapWithKey (\q w -> if within q then w { column = c } else w) (wires st) }
+  where within q = q >= min a b && q <= max a b
+        c = maximum [column w | (q, w) <- M.toList (wires st), within q]
 
 -- | A two-qubit gate: a phase-0 spider on each wire, joined by an edge. The
 -- bare diagram is 1/√2 times the unitary.
 link :: EdgeKind -> (Colour, Int) -> (Colour, Int) -> State -> State
-link k (ca, a) (cb, b) st = (multiply (sqrt2Pow 1) (addEdge (end a) (end b) k d), w)
-  where (d, w) = spider cb zeroPhase b (spider ca zeroPhase a st)
-        end q = fst (w M.! q)
+link k (ca, a) (cb, b) st0 = align a b st
+  { diagram = multiply (sqrt2Pow 1) (addEdge (endOf a) (endOf b) k (diagram st)) }
+  where st = spider cb zeroPhase b (spider ca zeroPhase a (align a b st0))
+        endOf q = end (wires st M.! q)
 
 -- | The standard Clifford+T circuit (Nielsen and Chuang, Fig. 4.9).
 toffoli :: Int -> Int -> Int -> [Gate]

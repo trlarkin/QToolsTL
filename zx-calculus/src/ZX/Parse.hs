@@ -1,0 +1,106 @@
+-- | Parsec pieces shared by the circuit, rewrite and command parsers.
+module ZX.Parse
+  ( Parser, runParse
+  , blanks, comment, lexeme, symbol, word, identifier, natural
+  , parens, brackets, angle, parseAngle
+  ) where
+
+import Data.Char (toLower)
+import Data.List (intercalate)
+import Data.Ratio ((%))
+import Text.Parsec
+import Text.Parsec.Error (errorMessages, showErrorMessages)
+import Text.Parsec.Expr
+import ZX.Phase
+
+-- | @u@ is the Parsec user state.
+type Parser u = Parsec String u
+
+-- | Skip leading blanks, then parse. Errors take one line and give the column,
+-- and the line too if there are several.
+runParse :: Parser u a -> u -> String -> Either String a
+runParse p u src = either (Left . oneLine) Right (runParser (blanks *> p) u "" src)
+  where
+    oneLine e = (if '\n' `elem` src then "line " ++ show (sourceLine (errorPos e)) ++ ", " else "") ++ "column "
+      ++ show (sourceColumn (errorPos e)) ++ ": " ++ intercalate "; " (filter (not . null) (lines (messages e)))
+    messages = showErrorMessages "or" "cannot read this" "expected" "unexpected" "end of input" . errorMessages
+
+-- | Spaces within a line. New lines matter, so they are not skipped.
+blanks :: Parser u ()
+blanks = skipMany (oneOf " \t\r")
+
+-- | From @#@ or @//@ to the end of the line.
+comment :: Parser u ()
+comment = (() <$ (char '#' <|> try (char '/' <* char '/'))) *> skipMany (noneOf "\n") <?> "comment"
+
+lexeme :: Parser u a -> Parser u a
+lexeme p = p <* blanks
+
+symbol :: Char -> Parser u Char
+symbol = lexeme . char
+
+-- | Letters and digits, in lower case.
+word :: Parser u String
+word = map toLower <$> lexeme ((:) <$> letter <*> many (quiet alphaNum))
+
+identifier :: Parser u String
+identifier = lexeme ((:) <$> letter <*> many (quiet (alphaNum <|> char '_')))
+
+digits :: Parser u String
+digits = (:) <$> digit <*> many (quiet digit)
+
+-- | Leave out of error messages: nobody needs "expected digit" after a number.
+quiet :: Parser u a -> Parser u a
+quiet p = p <?> ""
+
+natural :: Parser u Int
+natural = lexeme (do
+  ds <- digits
+  -- Longer numbers could overflow.
+  if length ds > 9 then fail "this number is too large" else pure (read ds)) <?> "number"
+
+parens, brackets :: Parser u a -> Parser u a
+parens = between (symbol '(') (symbol ')')
+brackets = between (symbol '[') (symbol ']')
+
+-- | Read an angle such as @3*pi/4@, @-pi@ or @0.3@ (radians), exactly.
+parseAngle :: String -> Either String Angle
+parseAngle = runParse (angle <* eof) ()
+
+-- | Arithmetic on numbers and pi, as long as the result is a·π + b.
+angle :: Parser u Angle
+angle = expression >>= maybe (fail "the angle must be a number plus a multiple of pi") pure
+
+expression :: Parser u (Maybe Angle)
+expression = buildExpressionParser table term <?> "angle"
+  where
+    table = [ [Prefix (fmap (scaleAngle (-1)) <$ symbol '-')]
+            , [Infix (times <$ symbol '*') AssocLeft, Infix (over <$ slash) AssocLeft]
+            , [Infix (lift2 (<>) <$ symbol '+') AssocLeft
+              , Infix (lift2 (\a b -> a <> scaleAngle (-1) b) <$ symbol '-') AssocLeft] ]
+    slash = try (symbol '/' <* notFollowedBy (char '/'))
+    term = parens expression
+       <|> Just (piTimes 1) <$ lexeme (() <$ char 'π' <|> () <$ try (string "pi" <* notFollowedBy alphaNum))
+       <|> Just . radians <$> decimal
+    lift2 f a b = f <$> a <*> b
+    times a b = do
+      x <- a
+      y <- b
+      case (x, y) of
+        (Angle 0 k, _) -> Just (scaleAngle k y)
+        (_, Angle 0 k) -> Just (scaleAngle k x)
+        _              -> Nothing
+    over a b = do
+      x <- a
+      y <- b
+      case y of
+        Angle 0 k | k /= 0 -> Just (scaleAngle (1 / k) x)
+        _                  -> Nothing
+
+decimal :: Parser u Rational
+decimal = lexeme (withWhole <|> value "" <$> (char '.' *> digits)) <?> "number"
+  where
+    withWhole = do
+      whole <- digits
+      value whole <$> option "" (quiet (char '.') *> many (quiet digit))
+    value whole frac = read ('0' : whole ++ frac) % 10 ^ length frac

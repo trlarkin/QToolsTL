@@ -1,9 +1,9 @@
 module Main (main) where
 
 import Data.Either (isLeft)
-import Data.List (isPrefixOf, nub)
+import Data.List (nub)
 import QTools.Common.Matrix (approxEq, fromLists)
-import Test.QuickCheck
+import Test.QuickCheck hiding (output)
 import Test.Tasty
 import Test.Tasty.HUnit
 import Test.Tasty.QuickCheck (testProperty)
@@ -12,8 +12,19 @@ import ZX.Circuit.Convert (fromCircuit)
 import ZX.Circuit.Matrix (circuitMatrix)
 import ZX.Circuit.Parser
 import ZX.Diagram
+import Data.IORef
+import Data.List (isInfixOf)
+import qualified Data.Map.Strict as M
+import ZX.Layout
+import ZX.Parse (parseAngle)
 import ZX.Phase
+import ZX.Render.Svg (renderSvg)
+import ZX.Render.Text (drawText, renderText)
+import ZX.Render.Tikz (renderTikz)
+import ZX.Repl
 import ZX.Rewrite
+import ZX.Rewrite.Text
+import qualified ZX.Session as S
 import ZX.Semantics (diagramMatrix)
 
 main :: IO ()
@@ -27,6 +38,18 @@ main = defaultMain $ testGroup "zx-calculus"
       [ testProperty "conversion gives the circuit's unitary" conversion
       , testCase "each gate alone" eachGate
       , testCase "Bell circuit" bell ]
+  , testGroup "session"
+      [ testProperty "rules survive printing and reading" rewriteRoundTrip
+      , testProperty "circuits survive printing and reading" circuitRoundTrip
+      , testProperty "a saved derivation loads to the same diagram" savedRoundTrip
+      , testProperty "undo and redo are inverse" undoRedo
+      , testProperty "layout covers every node, apart, and keeps old ones still" layoutStable
+      , testProperty "every picture can be drawn" pictures ]
+  , testGroup "repl"
+      [ testCase "two CNOTs cancel" replCancel
+      , testCase "unsaved steps and files are not lost silently" replGuards
+      , testCase "an edited derivation with a bad step is refused" replTampered
+      , testCase "display setting" replDisplay ]
   , testGroup "parser"
       [ testCase "short form and OpenQASM agree" parserForms
       , testCase "errors" parserErrors
@@ -196,14 +219,152 @@ parserForms = do
 
 parserErrors :: Assertion
 parserErrors = mapM_ check
-  [ ("h 0\nfoo 1", "line 2: unknown gate"), ("cx 0", "line 1: cx needs 2")
-  , ("cx 1 1", "line 1:"), ("rz 0", "line 1: rz needs an angle"), ("h(pi) 0", "line 1: h takes no")
-  , ("rz(pi*pi) 0", "line 1: the angle"), ("rz(1/0) 0", "line 1: the angle")
-  , ("qreg q[2]; h q[2]", "line 1:"), ("qreg q[2]; h r[0]", "line 1: unknown register")
-  , ("measure q[0] -> c[0]", "line 1:") ]
+  [ ("h 0\nfoo 1", "line 2, column"), ("foo 1", "unexpected gate \"foo\""), ("cx 0", "expected \",\" or qubit")
+  , ("cx 1 1", "uses a qubit twice"), ("rz 0", "expected \"(\""), ("h(pi) 0", "expected qubit")
+  , ("h 0 1", "expected end of statement"), ("rz(pi*pi) 0", "the angle must be")
+  , ("rz(1/0) 0", "the angle must be"), ("rz(pi/4 0", "column 9"), ("h 9999999999", "too large")
+  , ("qreg q[2]; h q[2]", "there is no qubit 2"), ("qreg q[2]; h r[0]", "unknown register")
+  , ("qubits 2; h 2", "there is no qubit 2"), ("measure q[0] -> c[0]", "unexpected gate \"measure\"") ]
   where check (src, want) = case parseCircuit src of
-          Left e | want `isPrefixOf` e -> pure ()
+          Left e | want `isInfixOf` e -> pure ()
           other -> assertFailure (show src ++ " gave " ++ show other)
 
 angleRoundTrip :: Property
 angleRoundTrip = forAll genAngle $ \a -> parseAngle (showAngle a) === Right a
+
+-- Session ---------------------------------------------------------------------
+
+genAnyRewrite :: Gen Rewrite
+genAnyRewrite = oneof
+  [ Fuse <$> edge, Unfuse <$> node <*> resize 3 (listOf edge) <*> (phase <$> genAngle)
+  , RemoveIdentity <$> node, InsertIdentity <$> edge <*> elements [Z, X]
+  , RemoveLoop <$> edge, ColourChange <$> node, PiCopy <$> node <*> edge
+  , CopyState <$> edge, Bialgebra <$> edge, Hopf <$> edge <*> edge ]
+  where node = mkNodeId <$> chooseInt (0, 99)
+        edge = mkEdgeId <$> chooseInt (0, 99)
+
+rewriteRoundTrip :: Property
+rewriteRoundTrip = forAll genAnyRewrite $ \r -> parseRewrite (renderRewrite r) === Right r
+
+circuitRoundTrip :: Property
+circuitRoundTrip = forAll genCircuit $ \c -> parseCircuit (renderCircuit c) === Right c
+
+-- | A circuit with a few random valid steps.
+genSession :: Gen S.Session
+genSession = do
+  c <- genCircuit
+  steps <- chooseInt (0, 6)
+  go steps (either error id (S.start c))
+  where
+    go :: Int -> S.Session -> Gen S.Session
+    go 0 s = pure s
+    go k s = do
+      free <- freeMoves (S.current s)
+      let good r = either (const False) ((<= 25) . length . nodes) (apply r (S.current s))
+      case filter good (validRewrites (S.current s) ++ free) of
+        [] -> pure s
+        rs -> elements rs >>= \r -> go (k - 1) (either (error . show) id (S.rewrite r s))
+
+savedRoundTrip :: Property
+savedRoundTrip = forAllBlind genSession $ \s -> counterexample (S.render s) $
+  fmap S.current (S.parse (S.render s)) === Right (S.current s)
+
+undoRedo :: Property
+undoRedo = forAllBlind genSession $ \s -> case S.undo s of
+  Nothing -> S.history s === []
+  Just s' -> length (S.history s') === length (S.history s) - 1
+             .&&. fmap S.current (S.redo s') === Just (S.current s)
+             .&&. fmap S.history (S.redo s') === Just (S.history s)
+
+layoutStable :: Property
+layoutStable = forAllBlind genSession $ \s ->
+  let ps = S.places s
+      pts = M.elems ps
+      apart = and [ (a - c) ^ (2 :: Int) + (b - e) ^ (2 :: Int) > 0.15
+                  | (i, (a, b)) <- zip [0 :: Int ..] pts, (c, e) <- drop (i + 1) pts ]
+      still = case S.undo s of
+        Nothing -> True
+        Just s' -> and (M.elems (M.intersectionWith (==) ps (S.places s')))
+      covers l = M.keys l == map fst (nodes (S.current s))
+  in counterexample (show ps) (covers ps && covers (layout (S.current s)) && apart && still)
+
+pictures :: Property
+pictures = forAll genDiagram $ \d ->
+  let ps = layout d
+      finite x = not (any (`isInfixOf` x) ["NaN", "Infinity"])
+  in finite (renderSvg ps d) && finite (renderTikz ps d)
+     && length (maybe "" id (drawText ps d)) >= 0 && not (null (renderText d))
+
+-- REPL ------------------------------------------------------------------------
+
+-- | Run lines against files in memory; give each output and the final files.
+play :: [(FilePath, String)] -> [String] -> IO ([String], M.Map FilePath String)
+play disk ls = do
+  ref <- newIORef (M.fromList disk)
+  let files = Files
+        { readText = \f -> maybe (Left "no such file") Right . M.lookup f <$> readIORef ref
+        , writeText = \f t -> Right <$> modifyIORef ref (M.insert f t)
+        , exists = \f -> M.member f <$> readIORef ref }
+      go _ [] = pure []
+      go r (x : xs) = do
+        reply <- runLine files r x
+        (output reply :) <$> if finished reply then pure ["<quit>"] else go (state reply) xs
+  outs <- go initial ls
+  (,) outs <$> readIORef ref
+
+has :: String -> String -> Assertion
+has part whole = assertBool ("expected " ++ show part ++ " in:\n" ++ whole) (part `isInfixOf` whole)
+
+replCancel :: Assertion
+replCancel = do
+  (outs, disk) <- play [] [ "set display off", "circuit cx 0 1; cx 0 1", "moves", "do 1", "do 1"
+                          , "fuse e4", "hopf e2 e5", "unid n2", "unid n3", "check", "history", "save d.zx" ]
+  has "fuse e3" (outs !! 2)
+  has "Type moves first" (outs !! 4)
+  has "Equal" (outs !! 9)
+  has "5.   unid n3" (outs !! 10)
+  (later, _) <- play (M.toList disk) ["load d.zx", "matrix", "undo 9", "redo 5", "undo x"]
+  has "scalar  1" (later !! 0)
+  has "in 0" (later !! 0)
+  (later !! 1) @?= "1  0  0  0\n0  1  0  0\n0  0  1  0\n0  0  0  1"
+  has "undo 5" (later !! 2)
+  has "redo 5" (later !! 3)
+  has "expected" (later !! 4)
+
+replGuards :: Assertion
+replGuards = do
+  (outs, disk) <- play [("a.zx", "mine")]
+    ["circuit h 0", "id e0 z", "quit", "help", "quit", "save a.zx", "show", "save a.zx", "save a.zx", "quit"]
+  has "unsaved" (outs !! 2)
+  has "unsaved" (outs !! 4)
+  has "already exists" (outs !! 5)
+  has "already exists" (outs !! 7)
+  has "Wrote" (outs !! 8)
+  drop 10 outs @?= ["<quit>"]
+  assertBool "saved" (M.lookup "a.zx" disk /= Just "mine")
+  (twice, _) <- play [] ["circuit h 0", "id e0 z", "circuit x 0", "circuit x 0", "quit"]
+  has "unsaved" (twice !! 2)
+  has "X(pi)" (twice !! 3)
+  drop 5 twice @?= ["<quit>"]
+
+replTampered :: Assertion
+replTampered = do
+  (outs, _) <- play [ ("bad.zx", "# ZX derivation\ncircuit cx 0 1\nfuse e2\n")
+                    , ("c.qasm", "OPENQASM 2.0;\nqreg q[1];\nh q[0];\n") ]
+                    ["load bad.zx", "show", "load c.qasm", "load none"]
+  has "line 3" (outs !! 0)
+  has "Start with a circuit" (outs !! 1)
+  has "e0~~n1" (outs !! 2)
+  has "no such file" (outs !! 3)
+
+replDisplay :: Assertion
+replDisplay = do
+  (outs, disk) <- play []
+    ["circuit cx 0 1", ":set display svg", "colour n2", "set display tikz", "set display pdf", "export p.png", "export p.tex"]
+  has "n2 Z---" (outs !! 0)
+  has "zx-view" (outs !! 2)
+  has "tikzpicture" (outs !! 3)
+  has "expected text, svg, tikz or off" (outs !! 4)
+  has "must end in" (outs !! 5)
+  has "<svg" (disk M.! "zx-view.svg")
+  assertBool "tikz file" (M.member "p.tex" disk)

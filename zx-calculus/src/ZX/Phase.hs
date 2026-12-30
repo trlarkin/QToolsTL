@@ -5,7 +5,7 @@
 -- @3π/4@ and for decimals like @0.3@.
 module ZX.Phase
   ( Angle (..), piTimes, radians, scaleAngle, showAngle, angleToDouble
-  , Phase, phase, phaseAngle, zeroPhase, piPhase, isZero, isPi, phaseFactor
+  , Phase, phase, phaseAngle, zeroPhase, piPhase, isZero, isPi, phaseFactor, prettyPhase
   ) where
 
 import Data.Complex (Complex, cis)
@@ -74,3 +74,11 @@ isPi = (== piPhase)
 -- | exp(iα)
 phaseFactor :: Phase -> Complex Double
 phaseFactor (Phase a) = cis (angleToDouble a)
+
+-- | For pictures: @3*pi/4@ as 3π/4.
+prettyPhase :: Phase -> String
+prettyPhase = go . show
+  where go ('*' : 'p' : 'i' : r) = 'π' : go r
+        go ('p' : 'i' : r)       = 'π' : go r
+        go (c : r)               = c : go r
+        go []                    = []

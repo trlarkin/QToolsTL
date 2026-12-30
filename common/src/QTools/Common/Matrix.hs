@@ -4,11 +4,13 @@ module QTools.Common.Matrix
   , rows, cols, entry
   , matrix, fromLists, toLists
   , identity, mul, kron, scale
-  , approxEq
+  , approxEq, pretty
   ) where
 
 import Data.Array (Array, bounds, elems, listArray, (!))
-import Data.Complex (Complex, magnitude)
+import Data.Complex (Complex ((:+)), magnitude)
+import Data.List (intercalate)
+import Text.Printf (printf)
 
 newtype Matrix = Matrix (Array (Int, Int) (Complex Double))
 
@@ -62,3 +64,20 @@ approxEq a@(Matrix x) b@(Matrix y) =
   rows a == rows b && cols a == cols b
     && and (zipWith (\p q -> magnitude (p - q) <= 1e-9 * size) (elems x) (elems y))
   where size = maximum (1 : map magnitude (elems x ++ elems y))
+
+-- | Aligned columns, rounded to three decimals.
+pretty :: Matrix -> String
+pretty m = intercalate "\n" (map (intercalate "  " . map pad) cells)
+  where
+    cells = map (map cell) (toLists m)
+    width = maximum (map length (concat cells))
+    pad s = replicate (width - length s) ' ' ++ s
+    cell (a :+ b)
+      | small b   = number a
+      | small a   = number b ++ "i"
+      | otherwise = number a ++ (if b < 0 then "-" else "+") ++ number (abs b) ++ "i"
+    small x = abs x < 0.0005
+    number :: Double -> String
+    number x | small x = "0"
+             | small (x - fromIntegral (round x :: Integer)) = show (round x :: Integer)
+             | otherwise = printf "%.3f" x

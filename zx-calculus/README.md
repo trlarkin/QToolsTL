@@ -1,19 +1,42 @@
 # zx-calculus
 
 Write a quantum circuit, turn it into a ZX diagram, and change the diagram
-using only valid ZX rules. This is the engine; the REPL and the drag interface
-will be built on it.
+using only valid ZX rules.
 
 ```
-$ cabal repl zx-calculus
-ghci> import ZX.Circuit.Parser
-ghci> import ZX.Circuit.Convert
-ghci> import ZX.Diagram
-ghci> import ZX.Rewrite
-ghci> let Right d = parseCircuit "cx 0 1; cx 0 1" >>= fromCircuit
-ghci> mapM_ print (validRewrites d)
-ghci> let Right d' = apply (Fuse (mkEdgeId 3)) d
+$ cabal run zx
+zx> circuit cx 0 1; cx 0 1
+zx> moves
+zx> do 1
+zx> fuse e4
+zx> hopf e2 e5
+zx> check
+Equal to the circuit's unitary, scalar included.
+zx> save cancel.zx
 ```
+
+`cabal run zx -- FILE` opens a circuit, an OpenQASM 2 file, or a saved
+derivation. Type `help` for every command. Tab completes commands and file
+names.
+
+## Display
+
+`set display` picks how the diagram is shown after each change. A leading colon
+is fine too, as in `:set display svg`.
+
+| Setting | What you get |
+| --- | --- |
+| `text` | A drawing in the terminal, then every node and edge. Hadamard edges are dotted, or `~~` in the list. |
+| `svg` | `zx-view.svg` in the current folder. Open `zx-view.html` in a browser once and it follows every change. |
+| `tikz` | TikZ code for LaTeX |
+| `off` | Nothing; type `show` when you want it |
+
+`export FILE.svg`, `.tex` or `.tikz` writes one picture.
+
+## Saved derivations
+
+A saved file is the circuit and then one rule per line. Loading it applies every
+rule again, so a file with an invalid step is refused.
 
 ## Modules
 
@@ -22,8 +45,12 @@ ghci> let Right d' = apply (Fuse (mkEdgeId 3)) d
 | `ZX.Phase`, `ZX.Scalar` | Exact angles `a·π + b` and exact scalars `√2^k · exp(iφ)` |
 | `ZX.Diagram` | Read-only view of a diagram, and `build` |
 | `ZX.Rewrite` | The rules: `apply` and `validRewrites` |
+| `ZX.Session` | A derivation: circuit, current diagram, undo, redo, save and load |
+| `ZX.Repl` | The commands. `app/Main.hs` adds the terminal. |
+| `ZX.Layout`, `ZX.Render.*` | Where to draw each node, and the text, SVG and TikZ pictures |
+| `ZX.Parse`, `ZX.Circuit.Parser`, `ZX.Rewrite.Text` | Parsec parsers |
 | `ZX.Semantics` | The matrix of a diagram |
-| `ZX.Circuit` and `ZX.Circuit.*` | Circuits, parser, matrix, and conversion to ZX |
+| `ZX.Circuit`, `ZX.Circuit.*` | Circuits, their matrix, and conversion to ZX |
 
 `ZX.Diagram.Internal` can edit a diagram freely, so the package does not expose
 it. Code outside the package can change a diagram only through `apply`, which
@@ -45,7 +72,8 @@ part of OpenQASM 2 that uses these gates and one register.
 ## Tests
 
 `cabal test zx-calculus` compares the matrix before and after each rule on
-random diagrams, and compares each converted circuit with its unitary.
+random diagrams, and each converted circuit with its unitary. It also covers
+undo, saved files, the pictures and the commands.
 
 ## References
 

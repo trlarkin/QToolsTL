@@ -5,166 +5,113 @@
 -- > qreg q[2]; h q[0]; cx q[0],q[1];
 --
 -- Statements end with a semicolon or a new line. Comments start with @//@ or
--- @#@. Use @qubits 3@ or @qreg q[3]@ to fix the number of qubits; otherwise
--- it is the highest one used, plus one.
-module ZX.Circuit.Parser (parseCircuit, parseAngle) where
+-- @#@. Use @qubits 3@ or @qreg q[3]@ before the gates to fix the number of
+-- qubits; otherwise it is the highest one used, plus one.
+module ZX.Circuit.Parser
+  ( parseCircuit, renderCircuit
+  , Register, noRegister, circuitBy, separator, lineEnd
+  ) where
 
-import Control.Monad (foldM, unless, when)
-import Data.Char (isAlpha, isAlphaNum, isDigit, isSpace, toLower)
-import Data.List (isPrefixOf)
-import Data.Ratio ((%))
-import Text.ParserCombinators.ReadP
+import Control.Monad (when)
+import Data.List (intercalate, nub)
+import qualified Data.Map.Strict as M
+import Data.Maybe (catMaybes)
+import Text.Parsec
 import ZX.Circuit
+import ZX.Parse
 import ZX.Phase
 
 parseCircuit :: String -> Either String Circuit
-parseCircuit src = do
-  (size, reversed) <- foldM step (Nothing, []) (statements src)
-  let gs = reverse reversed
-      used = 1 + maximum (-1 : concatMap gateQubits (map snd gs))
-      n = maybe used snd size
-  mapM_ (\(l, g) -> at l (checkCircuit (Circuit n [g]))) gs
-  pure (Circuit n (map snd gs))
+parseCircuit = runParse (circuitBy separator <* eof) noRegister
+
+-- | What the text has declared: a register name, if any, and the qubit count.
+type Register = Maybe (Maybe String, Int)
+
+noRegister :: Register
+noRegister = Nothing
+
+-- | Between statements.
+separator :: Parser u ()
+separator = semicolon <|> lineEnd
+
+semicolon :: Parser u ()
+semicolon = () <$ symbol ';'
+
+-- | A new line, with the comment before it if there is one.
+lineEnd :: Parser u ()
+lineEnd = comment <|> (() <$ (newline *> blanks))
+
+-- | A circuit whose statements are split by the given parser.
+circuitBy :: Parser Register () -> Parser Register Circuit
+circuitBy split = do
+  putState noRegister
+  skipMany split
+  gs <- catMaybes <$> sepEndBy (statement <* end) (skipMany1 split)
+  declared <- getState
+  let used = 1 + maximum (-1 : concatMap gateQubits gs)
+  pure (Circuit (maybe used snd declared) gs)
+  where end = lookAhead (separator <|> eof) <?> "end of statement"
+
+-- | 'Nothing' for a statement that is not a gate.
+statement :: Parser Register (Maybe Gate)
+statement = do
+  name <- word <?> "gate"
+  case name of
+    "openqasm" -> Nothing <$ skipMany (noneOf ";\n")
+    "include"  -> Nothing <$ skipMany (noneOf ";\n")
+    "barrier"  -> Nothing <$ skipMany (noneOf ";\n")
+    "qubits"   -> Nothing <$ (natural >>= declare Nothing)
+    "qreg"     -> Nothing <$ (do r <- identifier; n <- brackets natural; declare (Just r) n)
+    _ -> case M.lookup name gateParsers of
+      Nothing -> unexpected ("gate \"" ++ name ++ "\"")
+      Just p  -> do
+        g <- p
+        let qs = gateQubits g
+        when (nub qs /= qs) $ fail (name ++ " uses a qubit twice")
+        pure (Just g)
   where
-    step acc@(size, gs) (l, s) = at l $ do
-      stmt <- statement s
-      case stmt of
-        Skip -> pure acc
-        Declare name k
-          | Just _ <- size -> Left "the number of qubits is already set"
-          | otherwise      -> pure (Just (name, k), gs)
-        Apply regs g -> do
-          let known = maybe Nothing fst size
-          when (any (\r -> Just r /= known) regs) $
-            Left ("unknown register in \"" ++ s ++ "\"; declare it with qreg")
-          pure (size, (l, g) : gs)
-    at l = either (Left . (("line " ++ show (l :: Int) ++ ": ") ++)) Right
+    declare r n = do
+      old <- getState
+      when (old /= Nothing) $ fail "the number of qubits is already set"
+      putState (Just (r, n))
 
--- | Statements with their line numbers.
-statements :: String -> [(Int, String)]
-statements src =
-  [ (l, s) | (l, line) <- zip [1 ..] (lines src)
-           , s <- map trim (splitOn ';' (stripComment line)), not (null s) ]
+gateParsers :: M.Map String (Parser Register Gate)
+gateParsers = M.fromList
+  [ ("h", one H), ("x", one PauliX), ("y", one PauliY), ("z", one PauliZ)
+  , ("s", one (turn (1 / 2))), ("sdg", one (turn (-1 / 2)))
+  , ("t", one (turn (1 / 4))), ("tdg", one (turn (-1 / 4)))
+  , ("p", rotation P), ("u1", rotation P), ("rz", rotation Rz), ("rx", rotation Rx)
+  , ("cx", two CX), ("cnot", two CX), ("cz", two CZ), ("swap", two Swap)
+  , ("ccx", three CCX), ("toffoli", three CCX) ]
   where
-    stripComment s | null s || "//" `isPrefixOf` s || "#" `isPrefixOf` s = ""
-    stripComment (c : cs) = c : stripComment cs
-    stripComment [] = ""
-    trim = f . f where f = reverse . dropWhile isSpace
-    splitOn c s = case break (== c) s of
-      (a, _ : rest) -> a : splitOn c rest
-      (a, [])       -> [a]
+    turn = P . piTimes
+    one f = f <$> qubit
+    two f = f <$> qubit <*> next
+    three f = f <$> qubit <*> next <*> next
+    next = optional (symbol ',') *> qubit
+    rotation f = f <$> parens angle <*> qubit
 
-data Statement
-  = Skip
-  | Declare (Maybe String) Int
-  | Apply [String] Gate   -- ^ with the register names it used
+-- | @0@, or @q[0]@ when the register @q@ is declared.
+qubit :: Parser Register Int
+qubit = (do
+  declared <- getState
+  q <- natural <|> do
+    r <- identifier
+    when (Just (Just r) /= fmap fst declared) $
+      fail ("unknown register \"" ++ r ++ "\"; declare it with qreg")
+    brackets natural
+  case declared of
+    Just (_, n) | q >= n -> fail ("there is no qubit " ++ show q ++ "; the circuit has " ++ show n)
+    _ -> pure q) <?> "qubit"
 
-statement :: String -> Either String Statement
-statement s = case word of
-  "openqasm" -> Right Skip
-  "include"  -> Right Skip
-  "barrier"  -> Right Skip
-  "qubits"   -> full "expected: qubits 3" (Declare Nothing <$> (skipSpaces *> int))
-  "qreg"     -> full "expected: qreg q[3]" (uncurry (Declare . Just) <$> (skipSpaces *> indexed))
-  _          -> do
-    (angle, qs) <- full ("cannot read \"" ++ s ++ "\"") arguments
-    g <- gateNamed word angle (map snd qs)
-    pure (Apply [r | (Just r, _) <- qs] g)
+-- | One line in the short form, which 'parseCircuit' reads back unchanged.
+renderCircuit :: Circuit -> String
+renderCircuit (Circuit n gs) = intercalate "; " (("qubits " ++ show n) : map one gs)
   where
-    (name, rest) = span isAlphaNum s
-    word = map toLower name
-    full msg p = maybe (Left msg) Right (runAll p rest)
-
-runAll :: ReadP a -> String -> Maybe a
-runAll p s = case [x | (x, "") <- readP_to_S (p <* skipSpaces <* eof) s] of
-  (x : _) -> Just x
-  []      -> Nothing
-
-arguments :: ReadP (Maybe (Maybe Angle), [(Maybe String, Int)])
-arguments = do
-  angle <- option Nothing (Just <$> (skipSpaces *> between (char '(') (tok ')') expression))
-  qs <- skipSpaces *> sepBy qubit separator
-  pure (angle, qs)
-  where
-    separator = (skipSpaces *> char ',' *> skipSpaces) <++ (munch1 isSpace *> pure ())
-    qubit = ((,) Nothing <$> int) +++ ((\(r, i) -> (Just r, i)) <$> indexed)
-
-indexed :: ReadP (String, Int)
-indexed = do
-  c <- satisfy isAlpha
-  cs <- munch (\x -> isAlphaNum x || x == '_')
-  i <- between (tok '[') (tok ']') (skipSpaces *> int)
-  pure (c : cs, i)
-
-int :: ReadP Int
-int = do
-  ds <- munch1 isDigit
-  -- Longer numbers could overflow, and no circuit here needs them.
-  if length ds > 9 then pfail else pure (read ds)
-
-tok :: Char -> ReadP Char
-tok c = skipSpaces *> char c
-
-gateNamed :: String -> Maybe (Maybe Angle) -> [Int] -> Either String Gate
-gateNamed name angle qs = case lookup name fixed of
-  Just f -> do
-    when (angle /= Nothing) $ Left (name ++ " takes no angle")
-    f
-  Nothing -> case lookup name rotations of
-    Just g -> case angle of
-      Nothing        -> Left (name ++ " needs an angle, as in " ++ name ++ "(pi/4) 0")
-      Just Nothing   -> Left "the angle must be a number plus a multiple of pi"
-      Just (Just t)  -> one (g t)
-    Nothing -> Left ("unknown gate \"" ++ name ++ "\"")
-  where
-    quarter k = P (piTimes (k % 4))
-    fixed =
-      [ ("h", one H), ("x", one PauliX), ("y", one PauliY), ("z", one PauliZ)
-      , ("s", one (quarter 2)), ("sdg", one (quarter (-2)))
-      , ("t", one (quarter 1)), ("tdg", one (quarter (-1)))
-      , ("cx", two CX), ("cnot", two CX), ("cz", two CZ), ("swap", two Swap)
-      , ("ccx", three CCX), ("toffoli", three CCX) ]
-    rotations = [("rz", Rz), ("rx", Rx), ("p", P), ("u1", P)]
-    one f   = case qs of { [a] -> Right (f a); _ -> count' 1 }
-    two f   = case qs of { [a, b] -> Right (f a b); _ -> count' 2 }
-    three f = case qs of { [a, b, c] -> Right (f a b c); _ -> count' (3 :: Int) }
-    count' :: Int -> Either String a
-    count' k = Left (name ++ " needs " ++ show k ++ " qubit(s), but got " ++ show (length qs))
-
--- | Read an angle such as @3*pi/4@, @-pi@ or @0.3@ (radians), exactly.
-parseAngle :: String -> Either String Angle
-parseAngle s = case runAll expression s of
-  Just (Just a) -> Right a
-  _             -> Left ("cannot read the angle \"" ++ s ++ "\"")
-
--- | Arithmetic on a·π + b. The result is 'Nothing' if it leaves that form.
-expression :: ReadP (Maybe Angle)
-expression = chainl1 term (op '+' (lift2 (<>)) +++ op '-' (lift2 (\a b -> a <> scaleAngle (-1) b)))
-  where
-    term = chainl1 factor (op '*' times +++ op '/' over)
-    factor = skipSpaces *> ((fmap (scaleAngle (-1)) <$> (char '-' *> factor)) +++ atom)
-    atom = (Just (piTimes 1) <$ (string "pi" +++ string "π"))
-       +++ (Just . radians <$> decimal)
-       +++ between (char '(') (tok ')') expression
-    op c f = f <$ tok c
-    lift2 f a b = f <$> a <*> b
-    times a b = do
-      x <- a
-      y <- b
-      case (x, y) of
-        (Angle 0 k, _) -> Just (scaleAngle k y)
-        (_, Angle 0 k) -> Just (scaleAngle k x)
-        _              -> Nothing
-    over a b = do
-      x <- a
-      y <- b
-      case y of
-        Angle 0 k | k /= 0 -> Just (scaleAngle (1 / k) x)
-        _                  -> Nothing
-
-decimal :: ReadP Rational
-decimal = do
-  whole <- munch isDigit
-  frac <- option "" (char '.' *> munch isDigit)
-  unless (not (null (whole ++ frac))) pfail
-  pure (read ('0' : whole ++ frac) % 10 ^ length frac)
+    one g = unwords (name g : map show (gateQubits g))
+    name g = case g of
+      H _ -> "h"; PauliX _ -> "x"; PauliY _ -> "y"; PauliZ _ -> "z"
+      P t _ -> "p(" ++ showAngle t ++ ")"
+      Rz t _ -> "rz(" ++ showAngle t ++ ")"
+      Rx t _ -> "rx(" ++ showAngle t ++ ")"
+      CX _ _ -> "cx"; CZ _ _ -> "cz"; Swap _ _ -> "swap"; CCX {} -> "ccx"
