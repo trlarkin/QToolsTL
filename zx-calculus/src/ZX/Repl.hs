@@ -1,5 +1,8 @@
 -- | The REPL's commands, apart from the terminal itself.
-module ZX.Repl (Repl, Display (..), Files (..), Reply (..), initial, greeting, runLine, commandNames) where
+module ZX.Repl
+  ( Repl, session, mapSession, quiet, unsaved
+  , Display (..), Files (..), Reply (..), initial, greeting, runLine, commandNames
+  ) where
 
 import Data.Char (isSpace, toLower)
 import Data.List (dropWhileEnd, intercalate, isSuffixOf)
@@ -9,7 +12,7 @@ import Text.Parsec hiding (Reply)
 import ZX.Circuit (Circuit (..))
 import ZX.Circuit.Matrix (circuitMatrix)
 import ZX.Circuit.Parser
-import ZX.Diagram (EdgeId, NodeId)
+import ZX.Interact (Selection (..), movesAt)
 import ZX.Layout (Layout)
 import ZX.Parse
 import ZX.Render.Svg (renderSvg)
@@ -42,6 +45,14 @@ data Reply = Reply { state :: Repl, output :: String, finished :: Bool }
 initial :: Repl
 initial = Repl Nothing Text Nothing False Nothing
 
+-- | Change how the diagram is drawn, without running a command.
+mapSession :: (S.Session -> S.Session) -> Repl -> Repl
+mapSession f r = r { session = f <$> session r }
+
+-- | Do not print the diagram after each change.
+quiet :: Repl -> Repl
+quiet r = r { display = Off }
+
 greeting :: String
 greeting = "ZX-calculus. Try: circuit h 0; cx 0 1\nType help for the commands, or quit to leave."
 
@@ -58,6 +69,7 @@ commandHelp =
   , ("export FILE.svg", "write one picture, as .svg, .tex or .tikz")
   , ("tidy", "lay the picture out again")
   , ("moves", "number the rules that apply; moves n3 or moves e2 for one place")
+  , ("fuse e3; unid n2", "rules split by ; are one step, for undo")
   , ("do 3", "apply a move from the last list")
   , ("undo", "take back a step, or several: undo 3")
   , ("redo", "do it again, or several: redo 3")
@@ -79,17 +91,18 @@ data Command
   | PrintCircuit | NewCircuit Circuit
   | Load FilePath | Save FilePath | Export FilePath
   | Show | ShowSetting | SetDisplay Display | Tidy
-  | Moves (Maybe (Either NodeId EdgeId)) | Do Int | Undo Int | Redo Int
+  | Moves (Maybe Selection) | Do Int | Undo Int | Redo Int
   | History | Matrix | Check
-  | Rewrite Rewrite
+  | Rewrite [Rewrite]
 
 command :: Parser Register Command
 command = optional (symbol ':') *> (named <|> pure Blank) <* skipMany separator <* eof
   where
-    named = do
-      name <- word <?> "command"
-      M.findWithDefault (unexpected ("command \"" ++ name ++ "\"; type help for the list")) name table
-    table = M.union commands (fmap (fmap Rewrite) ruleParsers)
+    named = lookAhead (word <?> "command") >>= \name ->
+      if M.member name rules then Rewrite <$> rulesP else word >> plainCommand name
+    rules = ruleParsers :: M.Map String (Parser () Rewrite)
+    plainCommand name =
+      M.findWithDefault (unexpected ("command \"" ++ name ++ "\"; type help for the list")) name commands
     commands = M.fromList
       [ ("help", pure Help), ("quit", pure Quit), ("exit", pure Quit)
       , ("circuit", (PrintCircuit <$ eof) <|> NewCircuit <$> circuitBy separator)
@@ -97,7 +110,7 @@ command = optional (symbol ':') *> (named <|> pure Blank) <* skipMany separator 
       , ("show", pure Show), ("tidy", pure Tidy)
       , ("set", keyword "display" *> (SetDisplay <$> choice [d <$ keyword n | (n, d) <- displays]
                                        <|> ShowSetting <$ eof))
-      , ("moves", Moves <$> optionMaybe (Left <$> nodeId <|> Right <$> edgeId))
+      , ("moves", Moves <$> optionMaybe (OnNode <$> nodeId <|> OnEdge <$> edgeId))
       , ("do", Do <$> natural), ("undo", Undo <$> option 1 natural), ("redo", Redo <$> option 1 natural)
       , ("history", pure History), ("matrix", pure Matrix), ("check", pure Check) ]
     keyword k = try (word >>= \w -> if w == k then pure () else parserZero) <?> k
@@ -134,14 +147,14 @@ runLine files repl0 line = either say run (runParse command noRegister line)
       Moves place -> withSession (moves place)
       Do k -> withSession $ \s -> case listed repl of
         Nothing -> say "Type moves first, to get a fresh list."
-        Just ms | k >= 1, k <= length ms -> perform s (ms !! (k - 1))
+        Just ms | k >= 1, k <= length ms -> perform s [ms !! (k - 1)]
                 | null ms -> say "The last list was empty."
                 | otherwise -> say ("Give a number from 1 to " ++ show (length ms) ++ ".")
       Undo k -> withSession $ travel "undo" S.undo k
       Redo k -> withSession $ travel "redo" S.redo k
       History -> withSession $ \s -> say $ case S.history s of
         [] -> "No steps yet."
-        rs -> numberedLines (map renderRewrite rs)
+        rs -> numberedLines (map renderStep rs)
       Matrix -> withSession $ \s ->
         if tooBig 3 s then say "Too big to print: matrix works up to 3 qubits."
         else say (pretty (diagramMatrix (S.current s)))
@@ -150,7 +163,7 @@ runLine files repl0 line = either say run (runParse command noRegister line)
         else say $ if approxEq (circuitMatrix (S.circuit s)) (diagramMatrix (S.current s))
           then "Equal to the circuit's unitary, scalar included."
           else "NOT equal to the circuit's unitary. This is a bug: please save the derivation and report it."
-      Rewrite r -> withSession $ \s -> perform s r
+      Rewrite rs -> withSession $ \s -> perform s rs
 
     -- Any other line cancels a pending confirmation.
     repl = repl0 { asked = Nothing }
@@ -177,9 +190,9 @@ runLine files repl0 line = either say run (runParse command noRegister line)
       let next = repl { session = Just s, unsaved = dirty, listed = Nothing }
       in showing (display repl) next s note
 
-    perform s r = case S.rewrite r s of
+    perform s rs = case S.rewriteAll rs s of
       Left e   -> say ("Not valid: " ++ show e ++ ".")
-      Right s' -> change s' True (renderRewrite r)
+      Right s' -> change s' True (renderStep rs)
 
     travel what go k s = case steps k s of
       (0, _)  -> say ("Nothing to " ++ what ++ ".")
@@ -191,11 +204,9 @@ runLine files repl0 line = either say run (runParse command noRegister line)
     moves place s = pure (Reply repl { listed = Just ms } text False)
       where
         d = S.current s
-        ms = filter here (validRewrites d)
+        ms = maybe (validRewrites d) (movesAt d) place
         text = if null ms then "No rule applies there."
                else numberedLines [pad 16 (renderRewrite r) ++ describeRewrite d r | r <- ms]
-        here r = maybe True ((`elem` mentioned r) . either show show) place
-        mentioned r = words (filter (/= ',') (renderRewrite r ++ " " ++ describeRewrite d r))
 
     showing way next s note = case way of
       Off  -> done note

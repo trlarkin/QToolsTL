@@ -16,7 +16,7 @@ common shared
 library
     import:           shared
     hs-source-dirs:   src
-    build-depends:    array, parsec
+    build-depends:    array, parsec, directory
     exposed-modules:  ZX.Phase
                       ZX.Parse
                       ZX.Scalar
@@ -34,6 +34,8 @@ library
                       ZX.Rewrite.Text
                       ZX.Session
                       ZX.Repl
+                      ZX.Files
+                      ZX.Interact
     -- Hidden on purpose: it can edit a diagram without a rule.
     other-modules:    ZX.Diagram.Internal
 
@@ -41,7 +43,7 @@ executable zx
     import:           shared
     hs-source-dirs:   app
     main-is:          Main.hs
-    build-depends:    zx-calculus, directory, haskeline
+    build-depends:    zx-calculus, haskeline
 
 test-suite zx-calculus-test
     import:           shared

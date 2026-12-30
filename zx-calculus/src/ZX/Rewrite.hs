@@ -36,6 +36,17 @@ data Rewrite
     -- ^ Z(0) and X(0) joined by one plain edge become a complete bipartite graph.
   | Hopf EdgeId EdgeId
     -- ^ Remove two parallel plain edges between a Z and an X; factor 1/2.
+  | GatherBialgebra [NodeId]
+    -- ^ 'Bialgebra' in reverse: a complete bipartite graph of phase-0 Z and X
+    -- spiders, each with one more leg, becomes one Z and one X.
+  | GatherPi NodeId EdgeId
+    -- ^ 'PiCopy' in reverse: every leg of this spider but the given one has a
+    -- π spider of the other colour. Replace them with one π on the given leg.
+  | GatherStates [NodeId]
+    -- ^ 'CopyState' in reverse: equal one-legged 0 or π spiders become one,
+    -- joined to a phase-0 spider of the other colour.
+  | AddPair NodeId NodeId
+    -- ^ 'Hopf' in reverse: join a Z and an X with two plain edges.
   deriving (Eq, Ord, Show)
 
 newtype RuleError = RuleError String deriving (Eq)
@@ -207,8 +218,76 @@ apply rule d = case rule of
     require (ca /= cb) "the two spiders must have different colours"
     pure (multiply (sqrt2Pow (-2)) (deleteEdge e (deleteEdge f d)))
 
--- | Every rule that applies now, except 'InsertIdentity' (it fits every edge)
--- and 'Unfuse' (any split and any phase will do).
+  GatherBialgebra ns -> do
+    require (nub ns == ns) "a spider is listed twice"
+    found <- mapM (`getSpider` d) ns
+    require (all (isZero . snd) found) "every spider must have phase 0"
+    mapM_ (`noLoops` d) ns
+    let zs = [n | (n, (Z, _)) <- zip ns found]
+        xs = [n | (n, (X, _)) <- zip ns found]
+    require (not (null zs) && not (null xs)) "the group needs both Z and X spiders"
+    let inside = [(e, x) | (e, x) <- M.toList (edgeMap d), edgeFrom x `elem` ns, edgeTo x `elem` ns]
+        joins z x = [k | (_, Edge a b k) <- inside, (a, b) `elem` [(z, x), (x, z)]]
+    require (all (== [Plain]) [joins z x | z <- zs, x <- xs])
+      "every Z must be joined to every X by one plain edge"
+    require (length inside == length zs * length xs) "two spiders of one colour are joined"
+    let outer n = [e | (e, _) <- incident n d, e `notElem` map fst inside]
+    outers <- mapM (\n -> case outer n of
+      [e] -> pure (n, e)
+      es  -> refuse (show n ++ " has " ++ show (length es) ++ " legs out of the group, not 1")) ns
+    let (z, d1) = addNode (Spider Z zeroPhase) d
+        (x, d2) = addNode (Spider X zeroPhase) d1
+        -- The X spiders came from legs of the Z, and the other way round.
+        move (n, e) = adjustEdge (moveEnd n (if n `elem` xs then z else x)) e
+        d3 = foldr move d2 outers
+        d4 = foldr deleteNode (foldr (deleteEdge . fst) d3 inside) ns
+    pure . multiply (sqrt2Pow (negate ((length zs - 1) * (length xs - 1)))) $ addEdge z x Plain d4
+
+  GatherPi m e -> do
+    (c, p) <- getSpider m d
+    noLoops m d
+    require (e `elem` map fst (incident m d)) (show e ++ " is not a leg of " ++ show m)
+    let legs = otherLegs m e d
+    pis <- mapM (\(f, x) -> do
+      let n = otherEnd m x
+      plain f x
+      (c', q) <- getSpider n d
+      require (c' /= c && isPi q) (show n ++ " is not a pi spider of the other colour")
+      case otherLegs n f d of
+        [(g, y)] | otherEnd n y /= m -> pure (n, f, g)
+        _ -> refuse (show n ++ " must have one leg to " ++ show m ++ " and one leg elsewhere")) legs
+    let names = [n | (n, _, _) <- pis]
+    require (all (\(_, _, g) -> all (`notElem` names) [otherEnd n y | (n, _, _) <- pis, (g', y) <- incident n d, g' == g]) pis)
+      "two of the pi spiders are joined to each other"
+    let strip (n, f, g) = deleteNode n . adjustEdge (moveEnd n m) g . deleteEdge f
+        d1 = foldr strip d pis
+        (new, d2) = addNode (Spider (opposite c) piPhase) d1
+    pure . multiply (phaseScalar p) . addEdge m new Plain . setNode m (Spider c (negatePhase p))
+         $ adjustEdge (moveEnd m new) e d2
+
+  GatherStates ns -> do
+    require (not (null ns) && nub ns == ns) "give each spider once"
+    found <- mapM (`getSpider` d) ns
+    require (length (nub found) == 1) "the spiders must have the same colour and phase"
+    let (c, p) = case found of { (f : _) -> f; [] -> (Z, zeroPhase) }
+    require (isZero p || isPi p) "the phase must be 0 or pi"
+    legs <- mapM (\n -> case incident n d of
+      [(e, x)] | not (isLoop x), otherEnd n x `notElem` ns -> pure (n, e)
+      _ -> refuse (show n ++ " must have one leg, to outside the group")) ns
+    let (m, d1) = addNode (Spider (opposite c) zeroPhase) d
+        (s, d2) = addNode (Spider c p) d1
+        d3 = foldr (\(n, e) -> deleteNode n . adjustEdge (moveEnd n m) e) d2 legs
+    pure . multiply (sqrt2Pow (length ns - 1)) $ addEdge s m Plain d3
+
+  AddPair a b -> do
+    (ca, _) <- getSpider a d
+    (cb, _) <- getSpider b d
+    require (ca /= cb) "the two spiders must have different colours"
+    pure . multiply (sqrt2Pow 2) . addEdge a b Plain $ addEdge a b Plain d
+
+-- | Every rule that applies now, except those that fit almost anywhere
+-- ('InsertIdentity', 'Unfuse', 'AddPair') and the other reverse rules, which
+-- need a group to be picked out. "ZX.Interact" offers those.
 validRewrites :: Diagram -> [Rewrite]
 validRewrites d = filter ok candidates
   where

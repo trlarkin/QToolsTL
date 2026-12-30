@@ -35,7 +35,8 @@ is fine too, as in `:set display svg`.
 
 ## Saved derivations
 
-A saved file is the circuit and then one rule per line. Loading it applies every
+A saved file is the circuit and then one step per line. A step can hold several
+rules, as in `fuse e3; unid n2`; they are undone together. Loading it applies every
 rule again, so a file with an invalid step is refused.
 
 ## Modules
@@ -46,6 +47,7 @@ rule again, so a file with an invalid step is refused.
 | `ZX.Diagram` | Read-only view of a diagram, and `build` |
 | `ZX.Rewrite` | The rules: `apply` and `validRewrites` |
 | `ZX.Session` | A derivation: circuit, current diagram, undo, redo, save and load |
+| `ZX.Interact` | What sliding a spider and circling a group mean, for `zx-gui` |
 | `ZX.Repl` | The commands. `app/Main.hs` adds the terminal. |
 | `ZX.Layout`, `ZX.Render.*` | Where to draw each node, and the text, SVG and TikZ pictures |
 | `ZX.Parse`, `ZX.Circuit.Parser`, `ZX.Rewrite.Text` | Parsec parsers |
@@ -59,9 +61,9 @@ returns an error when a rule does not fit.
 ## Rules
 
 `Fuse`, `Unfuse`, `RemoveIdentity`, `InsertIdentity`, `RemoveLoop`,
-`ColourChange`, `PiCopy`, `CopyState`, `Bialgebra`, `Hopf`. Each is an exact
-equation, global scalar included. Not here yet: the reverse directions of
-`PiCopy`, `CopyState`, `Bialgebra` and `Hopf`.
+`ColourChange`, `PiCopy`, `CopyState`, `Bialgebra`, `Hopf`, and the last four
+in reverse: `GatherPi`, `GatherStates`, `GatherBialgebra`, `AddPair`. Each is an
+exact equation, global scalar included.
 
 ## Circuits
 

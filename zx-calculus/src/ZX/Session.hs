@@ -1,8 +1,8 @@
 -- | A derivation in progress: a circuit, its diagram, and the rewrites done
 -- so far. The REPL uses it, and any other interface can.
 module ZX.Session
-  ( Session, start, circuit, current, places, tidy
-  , rewrite, undo, redo, history
+  ( Session, start, circuit, current, places, tidy, moveNode
+  , rewrite, rewriteAll, undo, redo, history
   , render, parse
   ) where
 
@@ -23,8 +23,8 @@ data Stage = Stage { stageDiagram :: Diagram, stagePlaces :: Layout }
 data Session = Session
   { circuit :: Circuit
   , now     :: Stage
-  , past    :: [(Rewrite, Stage)]   -- ^ each rewrite with the stage before it, newest first
-  , future  :: [(Rewrite, Stage)]   -- ^ undone rewrites with the stage after them
+  , past    :: [([Rewrite], Stage)]   -- ^ each step with the stage before it, newest first
+  , future  :: [([Rewrite], Stage)]   -- ^ undone steps with the stage after them
   }
 
 start :: Circuit -> Either String Session
@@ -43,10 +43,20 @@ places = stagePlaces . now
 tidy :: Session -> Session
 tidy s = s { now = (now s) { stagePlaces = layout (current s) } }
 
+-- | Change where a node is drawn. The diagram stays the same, so this is not
+-- a step in the history.
+moveNode :: NodeId -> Point -> Session -> Session
+moveNode n p s = s { now = (now s) { stagePlaces = M.adjust (const p) n (places s) } }
+
 rewrite :: Rewrite -> Session -> Either RuleError Session
-rewrite r s = do
-  d <- apply r (current s)
-  pure s { now = Stage d (relayout (places s) d), past = (r, now s) : past s, future = [] }
+rewrite r = rewriteAll [r]
+
+-- | Several rewrites as one step of the history. All of them happen, or none.
+rewriteAll :: [Rewrite] -> Session -> Either RuleError Session
+rewriteAll rs s = do
+  after <- foldM one (now s) rs
+  pure s { now = after, past = (rs, now s) : past s, future = [] }
+  where one (Stage d ps) r = (\d' -> Stage d' (relayout ps d')) <$> apply r d
 
 undo, redo :: Session -> Maybe Session
 undo s = case past s of
@@ -57,12 +67,12 @@ redo s = case future s of
   (r, after) : fs -> Just s { now = after, past = (r, now s) : past s, future = fs }
 
 -- | Oldest first.
-history :: Session -> [Rewrite]
+history :: Session -> [[Rewrite]]
 history = reverse . map fst . past
 
--- | The derivation as text: the circuit, then one rewrite per line.
+-- | The derivation as text: the circuit, then one step per line.
 render :: Session -> String
-render s = unlines ("# ZX derivation" : ("circuit " ++ renderCircuit (circuit s)) : map renderRewrite (history s))
+render s = unlines ("# ZX derivation" : ("circuit " ++ renderCircuit (circuit s)) : map renderStep (history s))
 
 -- | Read a derivation, applying every step again, or read a plain circuit.
 -- A step that is not valid is an error, so an edited file cannot cheat.
@@ -77,9 +87,6 @@ parse src = do
       _ <- try (word >>= \w -> if w == "circuit" then pure () else parserZero)
       c <- circuitBy (() <$ symbol ';')
       skipMany lineEnd
-      (,) c <$> sepEndBy ((,) <$> (sourceLine <$> getPosition) <*> rule) (skipMany1 lineEnd)
-    rule = do
-      name <- word <?> "rule"
-      M.findWithDefault (unexpected ("rule \"" ++ name ++ "\"")) name ruleParsers
-    step s (l, r) = either (\e -> Left ("line " ++ show l ++ ": " ++ renderRewrite r
-                                       ++ " is not valid: " ++ show e)) Right (rewrite r s)
+      (,) c <$> sepEndBy ((,) <$> (sourceLine <$> getPosition) <*> rulesP) (skipMany1 lineEnd)
+    step s (l, r) = either (\e -> Left ("line " ++ show l ++ ": " ++ renderStep r
+                                       ++ " is not valid: " ++ show e)) Right (rewriteAll r s)

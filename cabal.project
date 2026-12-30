@@ -3,3 +3,4 @@ packages:
   .
   common
   zx-calculus
+  zx-gui

@@ -1,7 +1,7 @@
 -- | ZX diagrams, read-only. Make one with 'build' or with
 -- "ZX.Circuit.Convert", and change it with "ZX.Rewrite".
 module ZX.Diagram
-  ( Diagram, NodeId, EdgeId, mkNodeId, mkEdgeId
+  ( Diagram, NodeId, EdgeId, mkNodeId, mkEdgeId, nextNodeId
   , Node (..), Colour (..), Edge (..), EdgeKind (..)
   , build, checkDiagram
   , nodes, edges, scalar, lookupNode, lookupEdge, incident, degree
@@ -20,6 +20,10 @@ mkNodeId = NodeId
 
 mkEdgeId :: Int -> EdgeId
 mkEdgeId = EdgeId
+
+-- | The id that the next new node will get.
+nextNodeId :: Diagram -> NodeId
+nextNodeId = NodeId . nextNode
 
 -- | Make a diagram with scalar 1. Edges name nodes by position in the list.
 build :: [Node] -> [(Int, Int, EdgeKind)] -> Either String Diagram

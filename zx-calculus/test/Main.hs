@@ -13,8 +13,9 @@ import ZX.Circuit.Matrix (circuitMatrix)
 import ZX.Circuit.Parser
 import ZX.Diagram
 import Data.IORef
-import Data.List (isInfixOf)
+import Data.List (isInfixOf, sort, subsequences)
 import qualified Data.Map.Strict as M
+import ZX.Interact
 import ZX.Layout
 import ZX.Parse (parseAngle)
 import ZX.Phase
@@ -50,6 +51,12 @@ main = defaultMain $ testGroup "zx-calculus"
       , testCase "unsaved steps and files are not lost silently" replGuards
       , testCase "an edited derivation with a bad step is refused" replTampered
       , testCase "display setting" replDisplay ]
+  , testGroup "interaction"
+      [ testProperty "sliding only offers valid changes" slideSound
+      , testProperty "circling only offers valid changes" groupSound
+      , testCase "fuse, pass through, copy pi, cross a Hadamard, get stuck" slideCases
+      , testCase "simplify a group, and reverse a bialgebra" groupCases
+      , testCase "rules split by semicolons are one step" stepsTogether ]
   , testGroup "parser"
       [ testCase "short form and OpenQASM agree" parserForms
       , testCase "errors" parserErrors
@@ -60,7 +67,8 @@ main = defaultMain $ testGroup "zx-calculus"
 
 ruleNames :: [String]
 ruleNames = [ "Fuse", "Unfuse", "RemoveIdentity", "InsertIdentity", "RemoveLoop"
-            , "ColourChange", "PiCopy", "CopyState", "Bialgebra", "Hopf" ]
+            , "ColourChange", "PiCopy", "CopyState", "Bialgebra", "Hopf"
+            , "GatherBialgebra", "GatherPi", "GatherStates", "AddPair" ]
 
 ruleName :: Rewrite -> String
 ruleName = head' . words . show where head' = concat . take 1
@@ -76,18 +84,33 @@ soundRule name = forAllBlind pick $ \(d, r) ->
     Right d' -> counterexample (show d') (checkDiagram d' === Right () .&&. same d d')
   where
     pick = do
-      d <- genDiagram
-      moves <- (validRewrites d ++) <$> freeMoves d
+      d <- genDiagram >>= if name `elem` ["GatherBialgebra", "GatherPi", "GatherStates"] then spread else pure
+      moves <- (\free -> validRewrites d ++ free ++ gathers d) <$> freeMoves d
       case filter ((== name) . ruleName) moves of
         [] -> pick
         rs -> (,) d <$> elements rs
 
--- | The two rules that 'validRewrites' leaves out.
+-- | Apply a rule that a gathering rule can reverse, if there is one.
+spread :: Diagram -> Gen Diagram
+spread d = case [d' | r <- validRewrites d, ruleName r `elem` ["Bialgebra", "PiCopy", "CopyState"], Right d' <- [apply r d]] of
+  [] -> pure d
+  ds -> elements ds
+
+-- | The rules that 'validRewrites' leaves out.
 freeMoves :: Diagram -> Gen [Rewrite]
 freeMoves d = do
   unfuses <- mapM unfuse [n | (n, Spider _ _) <- nodes d]
   pure ([InsertIdentity e c | (e, _) <- edges d, c <- [Z, X]] ++ unfuses)
   where unfuse n = Unfuse n <$> sublistOf [e | (e, Edge a b _) <- incident n d, a /= b] <*> genPhase
+
+-- | Every way to use a reverse rule, on groups of up to four spiders.
+gathers :: Diagram -> [Rewrite]
+gathers d = filter (\r -> either (const False) (const True) (apply r d)) candidates
+  where candidates = [GatherBialgebra ns | ns <- groups, length ns > 1] ++ map GatherStates groups
+               ++ [GatherPi n e | n <- spiders, (e, _) <- incident n d]
+               ++ [AddPair a b | a <- spiders, b <- spiders]
+        spiders = [n | (n, Spider _ _) <- nodes d]
+        groups = [ns | ns <- subsequences spiders, length ns <= 4, not (null ns)]
 
 -- | Moves with arbitrary ids: most are refused, and none may be unsound.
 soundOnAnyMove :: Property
@@ -102,7 +125,8 @@ soundOnAnyMove = withNumTests 3000 $ forAll genDiagram $ \d -> forAll genMove $ 
       [ Fuse <$> edge, Unfuse <$> node <*> resize 3 (listOf edge) <*> genPhase
       , RemoveIdentity <$> node, InsertIdentity <$> edge <*> elements [Z, X]
       , RemoveLoop <$> edge, ColourChange <$> node, PiCopy <$> node <*> edge
-      , CopyState <$> edge, Bialgebra <$> edge, Hopf <$> edge <*> edge ]
+      , CopyState <$> edge, Bialgebra <$> edge, Hopf <$> edge <*> edge
+      , GatherBialgebra <$> some' node, GatherPi <$> node <*> edge, GatherStates <$> some' node, AddPair <$> node <*> node ]
 
 genPhase :: Gen Phase
 genPhase = frequency
@@ -116,11 +140,11 @@ genDiagram = do
   nOut <- chooseInt (0, 2)
   nSpiders <- chooseInt (1, 5)
   spiders <- vectorOf nSpiders (Spider <$> elements [Z, X] <*> genPhase)
-  let spot = chooseInt (0, nSpiders - 1)
+  let place = chooseInt (0, nSpiders - 1)
       kind = frequency [(3, pure Plain), (1, pure Hadamard)]
       boundary = map Input [0 .. nIn - 1] ++ map Output [0 .. nOut - 1]
-  legs <- mapM (\i -> (,,) i <$> spot <*> kind) [nSpiders .. nSpiders + length boundary - 1]
-  inner <- resize 7 (listOf ((,,) <$> spot <*> spot <*> kind))
+  legs <- mapM (\i -> (,,) i <$> place <*> kind) [nSpiders .. nSpiders + length boundary - 1]
+  inner <- resize 7 (listOf ((,,) <$> place <*> place <*> kind))
   either error pure (build (spiders ++ boundary) (legs ++ inner))
 
 mk :: [Node] -> [(Int, Int, EdgeKind)] -> Diagram
@@ -239,7 +263,8 @@ genAnyRewrite = oneof
   [ Fuse <$> edge, Unfuse <$> node <*> resize 3 (listOf edge) <*> (phase <$> genAngle)
   , RemoveIdentity <$> node, InsertIdentity <$> edge <*> elements [Z, X]
   , RemoveLoop <$> edge, ColourChange <$> node, PiCopy <$> node <*> edge
-  , CopyState <$> edge, Bialgebra <$> edge, Hopf <$> edge <*> edge ]
+  , CopyState <$> edge, Bialgebra <$> edge, Hopf <$> edge <*> edge
+      , GatherBialgebra <$> some' node, GatherPi <$> node <*> edge, GatherStates <$> some' node, AddPair <$> node <*> node ]
   where node = mkNodeId <$> chooseInt (0, 99)
         edge = mkEdgeId <$> chooseInt (0, 99)
 
@@ -368,3 +393,96 @@ replDisplay = do
   has "must end in" (outs !! 5)
   has "<svg" (disk M.! "zx-view.svg")
   assertBool "tikz file" (M.member "p.tex" disk)
+
+some' :: Gen a -> Gen [a]
+some' = resize 4 . listOf1
+
+-- Sliding and circling ----------------------------------------------------------
+
+begin :: String -> S.Session
+begin c = either error id (parseCircuit c >>= S.start)
+
+slideTo :: Int -> (Double, Double) -> S.Session -> Slide
+slideTo n p s = slide (S.current s) (S.places s) (mkNodeId n) p
+
+-- | Wherever a spider is dragged, what is offered is valid and can be drawn.
+slideSound :: Property
+slideSound = forAllBlind genSession $ \s ->
+  let ps = S.places s
+      spots = [((x1 + t * (x2 - x1)), (y1 + t * (y2 - y1))) | (x1, y1) <- M.elems ps, (x2, y2) <- M.elems ps, t <- [0, 0.4, 1, 1.4]]
+  in forAll (elements [n | (n, _) <- nodes (S.current s)]) $ \n -> forAll (elements spots) $ \p ->
+    let sl = slide (S.current s) ps n p
+        later = preview n sl s
+    in counterexample (show sl) $ case effect sl of
+      Change _ rs qs -> label "change" $ length (S.history later) === length (S.history s) + 1
+        .&&. counterexample (show rs) (S.history later === S.history s ++ [rs])
+        .&&. all ((`elem` map fst (nodes (S.current later))) . fst) qs
+        .&&. (length (nodes (S.current s)) > 14 || same (S.current s) (S.current later))
+      _ -> label "no change" $ S.current later === S.current s
+
+groupSound :: Property
+groupSound = forAll genDiagram $ \d0 -> forAll (spread d0) $ \d ->
+  forAll (sublistOf (map fst (nodes d))) $ \ns -> conjoin
+    [ counterexample (what ++ show rs) $ case foldl (\acc r -> acc >>= apply r) (Right d) rs of
+        Left e   -> counterexample (show e) False
+        Right d' -> property (same d d')
+    | (what, rs) <- groupMoves d ns ]
+
+slideCases :: Assertion
+slideCases = do
+  let expect what want s n p = case effect (slideTo n p s) of
+        Change _ rs _ -> renderStep rs @?= want
+        other -> assertFailure (what ++ ": " ++ show other)
+      stuck what part s n p = case effect (slideTo n p s) of
+        Stuck why -> has part why
+        other -> assertFailure (what ++ ": " ++ show other)
+      wire = begin "p(pi/4) 0; p(pi/2) 0"               -- n1 at x = 1, n2 at x = 2
+      cnots = begin "qubits 3; cx 0 1; cx 0 2"          -- n3 and n5 are the controls
+      pushX = begin "z 1; cx 0 1; h 1"
+      blocked = begin "t 1; cx 0 1"
+      hadamard = begin "t 0; h 0; p(pi) 0"
+  effect (slideTo 1 (1.3, 0.4) wire) @?= Rest
+  fst (spot (slideTo 1 (1.3, 0.4) wire)) `near` 1.3
+  snd (spot (slideTo 1 (1.3, 0.4) wire)) `near` 0
+  expect "fuse" "fuse e1" wire 1 (2, 0)
+  expect "phases commute" "fuse e1; unfuse n1 e2 pi/4" wire 1 (2.6, 0)
+  -- The control of the first CNOT goes past the second and keeps its target.
+  expect "controls commute" "fuse e3; unfuse n3 e2 e6 0" cnots 3 (2.5, 0)
+  -- A Z phase of pi through the target: it lands on both other legs.
+  expect "pi copy" "pi n2 e2" pushX 2 (2.6, 1)
+  stuck "T through a target" "no rule takes" blocked 2 (2.6, 1)
+  expect "through a Hadamard" "colour n1" hadamard 1 (1.65, 0)
+  stuck "the end of a wire" "end of the wire" wire 2 (3, 0)
+  stuck "an input" "do not slide" wire 0 (1, 0)
+  where near a b = assertBool (show a ++ " is not near " ++ show b) (abs (a - b :: Double) < 0.05)
+
+groupCases :: Assertion
+groupCases = do
+  let s = begin "cx 0 1; cx 0 1"
+      ns = map mkNodeId [2, 3, 4, 5]
+      ring = [(0.5, -0.5), (2.5, -0.5), (2.5, 1.5), (0.5, 1.5)]
+  sort (inside (S.places s) ring) @?= ns
+  case groupMoves (S.current s) ns of
+    (("simplify the group", rs) : _) -> case S.rewriteAll rs s of
+      Right s' -> do
+        length (nodes (S.current s')) @?= 4
+        length (S.history s') @?= 1
+        fmap (length . nodes . S.current) (S.undo s') @?= Just 8
+      Left e -> assertFailure (show e)
+    other -> assertFailure (show other)
+  -- Bialgebra, then circle the result to get back.
+  let b = begin "cx 0 1; cx 1 0; h 0"
+      spreadOut = either (error . show) id (S.rewrite (Bialgebra (mkEdgeId 2)) b)
+      four = [n | (n, _) <- nodes (S.current spreadOut), n `notElem` map fst (nodes (S.current b))]
+      back = [rs | (what, rs) <- groupMoves (S.current spreadOut) four, "in reverse" `isInfixOf` what]
+  length back @?= 1
+
+stepsTogether :: Assertion
+stepsTogether = do
+  (outs, disk) <- play [] [ "circuit cx 0 1; cx 0 1", "fuse e3; fuse e4", "undo", "redo", "history"
+                          , "fuse e3; hopf e2 e5", "save a.zx", "load a.zx", "history" ]
+  has "undo 1" (outs !! 2)
+  outs !! 4 @?= "1.   fuse e3; fuse e4"
+  has "Not valid" (outs !! 5)
+  has "fuse e3; fuse e4" (disk M.! "a.zx")
+  outs !! 8 @?= "1.   fuse e3; fuse e4"

@@ -1,13 +1,13 @@
 module Main (main) where
 
-import Control.Exception (IOException, evaluate, try)
+import Control.Exception (evaluate)
 import Control.Monad (unless)
 import Control.Monad.IO.Class (liftIO)
 import Data.List (isPrefixOf)
 import System.Console.Haskeline
-import System.Directory (doesFileExist)
 import System.Environment (getArgs)
 import System.IO
+import ZX.Files (diskFiles)
 import ZX.Repl
 
 main :: IO ()
@@ -34,7 +34,7 @@ loop repl queued = do
     Just Nothing    -> loop repl []
     Just (Just txt) -> do
       reply <- handleInterrupt (Nothing <$ outputStrLn "Interrupted.")
-                 (withInterrupt (Just <$> liftIO (forced =<< runLine files repl txt)))
+                 (withInterrupt (Just <$> liftIO (forced =<< runLine diskFiles repl txt)))
       case reply of
         Nothing -> loop repl (drop 1 queued)
         Just r  -> do
@@ -43,18 +43,6 @@ loop repl queued = do
   where
     -- Compute here, so that Ctrl-C can stop a long calculation.
     forced r = r <$ evaluate (length (output r))
-
-files :: Files
-files = Files
-  { readText = \f -> attempt $ withFile f ReadMode $ \h -> do
-      hSetEncoding h utf8
-      s <- hGetContents h
-      s <$ evaluate (length s)
-  , writeText = \f s -> attempt $ withFile f WriteMode $ \h -> hSetEncoding h utf8 >> hPutStr h s
-  , exists = doesFileExist }
-  where
-    attempt :: IO a -> IO (Either String a)
-    attempt act = either (\e -> Left (show (e :: IOException))) Right <$> try act
 
 -- | Command names first, then file names.
 completion :: CompletionFunc IO

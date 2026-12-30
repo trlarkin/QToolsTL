@@ -5,7 +5,7 @@
 -- @3π/4@ and for decimals like @0.3@.
 module ZX.Phase
   ( Angle (..), piTimes, radians, scaleAngle, showAngle, angleToDouble
-  , Phase, phase, phaseAngle, zeroPhase, piPhase, isZero, isPi, phaseFactor, prettyPhase
+  , Phase, phase, phaseAngle, zeroPhase, piPhase, isZero, isPi, phaseFactor, prettyPhase, negatePhase
   ) where
 
 import Data.Complex (Complex, cis)
@@ -62,6 +62,9 @@ phase (Angle a b) = Phase (Angle (a `mod'` 2) b)
 
 phaseAngle :: Phase -> Angle
 phaseAngle (Phase a) = a
+
+negatePhase :: Phase -> Phase
+negatePhase (Phase a) = phase (scaleAngle (-1) a)
 
 zeroPhase, piPhase :: Phase
 zeroPhase = Phase mempty
