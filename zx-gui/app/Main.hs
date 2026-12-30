@@ -133,8 +133,7 @@ page gui w = void $ do
     drawSide g = do
       parts <- case (session (repl g), selected g) of
         (Nothing, _) -> do
-          bs <- mapM (\c -> button c ("circuit " ++ c))
-                  ["cx 0 1; cx 0 1", "h 0; cx 0 1", "x 0; cx 0 1; rz(pi/4) 1; cx 0 1", "ccx 0 1 2"]
+          bs <- mapM (\(label, c) -> button label ("circuit " ++ c)) examples
           heading "Examples" bs
         (Just s, Just (One x)) -> do
           let d = S.current s
@@ -297,6 +296,11 @@ picture g s = case pointer g of
     capital t = case t of
       (c : c' : cs) | c' `notElem` ['0' .. '9'] -> toUpper c : c' : cs
       _ -> t
+
+-- | Button labels and circuits.
+examples :: [(String, String)]
+examples = [(c, c) | c <- ["cx 0 1; cx 0 1", "h 0; cx 0 1", "x 0; cx 0 1; rz(pi/4) 1; cx 0 1", "ccx 0 1 2"]]
+  ++ [("Teleportation", "init 1; init 2; h 1; cx 1 2; cx 0 1; h 0; measure 0 -> a; measure 1 -> b; x 2 if b; z 2 if a")]
 
 describe :: Diagram -> Selection -> String
 describe d x = case x of
