@@ -71,6 +71,31 @@ Gates: `h x y z s sdg t tdg p rz rx cx cz swap ccx`. Angles such as `3*pi/4` and
 `0.3` (radians) are kept exactly. Input is the short form `h 0; cx 0 1`, or the
 part of OpenQASM 2 that uses these gates and one register.
 
+### States and measurements
+
+A qubit is an open input unless you `init` it, and an open output unless you
+measure it.
+
+| Statement | Meaning |
+| --- | --- |
+| `init 1` | Start qubit 1 in \|0⟩. Also `init 1 \|1>`, `\|+>` and `\|->`. |
+| `measure 0 -> a` | End qubit 0 and call the result `a`. `measurex` uses the X basis. |
+| `x 2 if a`, `z 2 if a` | Correct qubit 2 when `a` is 1 |
+| `project 0 <0\|` | End qubit 0 with a known result (postselection) |
+
+In the diagram a result `a` stays unknown: it is the phase `aπ`. A derivation
+therefore holds for every outcome, and `check` compares them all. The matrix for
+an outcome is not normalised, so its size gives the probability.
+
+Teleportation, reduced to a plain wire, is in `examples/teleportation.zx`:
+
+```
+cabal run zx -- zx-calculus/examples/teleportation.zx
+```
+
+Only `x` and `z` can depend on a result. From OpenQASM, `creg`, `reset` and
+`if (c==1)` are not read yet.
+
 ## Tests
 
 `cabal test zx-calculus` compares the matrix before and after each rule on

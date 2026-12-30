@@ -17,5 +17,6 @@ sqrt2Pow k = Scalar k mempty
 phaseScalar :: Phase -> Scalar
 phaseScalar = Scalar 0
 
-scalarValue :: Scalar -> Complex Double
-scalarValue (Scalar k p) = ((2 ** (fromIntegral k / 2)) :+ 0) * phaseFactor p
+-- | Given the measurement results.
+scalarValue :: Outcome -> Scalar -> Complex Double
+scalarValue ones (Scalar k p) = ((2 ** (fromIntegral k / 2)) :+ 0) * phaseFactor ones p

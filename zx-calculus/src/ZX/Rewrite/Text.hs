@@ -10,7 +10,6 @@ import qualified Data.Map.Strict as M
 import Text.Parsec
 import ZX.Diagram
 import ZX.Parse
-import ZX.Phase
 import ZX.Render.Text (renderNode)
 import ZX.Rewrite
 
@@ -69,7 +68,7 @@ renderStep = intercalate "; " . map renderRewrite
 ruleParsers :: M.Map String (Parser u Rewrite)
 ruleParsers = M.fromList
   [ ("fuse", Fuse <$> edgeId)
-  , ("unfuse", Unfuse <$> nodeId <*> many edgeId <*> (phase <$> option mempty angle))
+  , ("unfuse", Unfuse <$> nodeId <*> many (try edgeId) <*> option mempty phaseText)
   , ("unid", RemoveIdentity <$> nodeId)
   , ("id", InsertIdentity <$> edgeId <*> colour)
   , ("loop", RemoveLoop <$> edgeId)

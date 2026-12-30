@@ -119,8 +119,8 @@ slide d ps n p = case nearest of
             , [Fuse e, Unfuse (min n m) (map fst extras ++ [g]) a]
             , [(min n m, at m), (nextNodeId d1, q)] )
         | c == c' -> Left (show m ++ " has no other leg to move onto")
-        | two, isPi a -> Right (piText n m, [PiCopy n e], [])
-        | degree m d1 == 2, isPi b -> Right (piText m n, [PiCopy m e], [])
+        | two, isFlip a -> Right (piText a n m, [PiCopy n e], [])
+        | degree m d1 == 2, isFlip b -> Right (piText b m n, [PiCopy m e], [])
         | isState n a || isState m b -> Right ("copy the state through", [CopyState e], [])
         | isZero a, isZero b -> Right ("pass " ++ both ++ " by bialgebra", [Bialgebra e], [])
         | otherwise -> Left ("no rule takes " ++ phased c a ++ " through " ++ phased c' b)
@@ -128,8 +128,10 @@ slide d ps n p = case nearest of
       where
         two = degree n d1 == 2
         both = show n ++ " through " ++ show m
-        isState v a = degree v d1 == 1 && (isZero a || isPi a)
-        piText v w = "copy pi from " ++ show v ++ " onto the other legs of " ++ show w ++ ", and negate its phase"
+        isState v a = degree v d1 == 1 && isPauli a
+        -- π, or a measurement result such as aπ.
+        isFlip a = isPauli a && not (isZero a)
+        piText a v w = "copy " ++ show a ++ " from " ++ show v ++ " onto the other legs of " ++ show w ++ ", and negate its phase"
         phased c a = show c ++ "(" ++ show a ++ ")"
         others = filter ((/= e) . fst) (legs n)
         -- The leg that points most directly away from the motion stays behind.

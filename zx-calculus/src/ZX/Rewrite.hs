@@ -32,6 +32,8 @@ data Rewrite
     -- the other colour. That spider's phase α becomes −α, with factor exp(iα).
   | CopyState EdgeId
     -- ^ Copy a one-legged 0 or π spider through a spider of the other colour.
+    -- Here and in 'PiCopy' the π may be a measurement result aπ, if the other
+    -- spider's phase is 0 or π.
   | Bialgebra EdgeId
     -- ^ Z(0) and X(0) joined by one plain edge become a complete bipartite graph.
   | Hopf EdgeId EdgeId
@@ -89,6 +91,17 @@ capLegs :: NodeId -> Node -> [(EdgeId, Edge)] -> Diagram -> ([NodeId], Diagram)
 capLegs n x legs d0 = foldr step ([], d0) legs
   where step leg (ns, d) = let (new, d') = capLeg n x d leg in (new : ns, d')
 
+-- | The factor from moving a spider of phase p, which is 0 or π for every
+-- outcome, through one of phase q: 1 if p is 0, and exp(iq) if p is π. When p
+-- depends on a measurement this is a 'Scalar' only for q = 0 and q = π. Then
+-- −q = q, so q itself does not change.
+pauliFactor :: Phase -> Phase -> Result Scalar
+pauliFactor p q
+  | isZero p || isZero q = pure mempty
+  | isPi p    = pure (phaseScalar q)
+  | isPi q    = pure (phaseScalar p)
+  | otherwise = refuse ("phase " ++ show p ++ " depends on a measurement, so it can only pass a spider of phase 0 or pi, not " ++ show q)
+
 apply :: Rewrite -> Diagram -> Either RuleError Diagram
 apply rule d = case rule of
 
@@ -111,7 +124,7 @@ apply rule d = case rule of
              Nothing -> refuse (show e ++ " is not a leg of " ++ show n)
              Just x  -> require (not (isLoop x)) (show e ++ " is a self-loop; remove it first")) es
     let (new, d1) = addNode (Spider c p) d
-        rest = phase (phaseAngle q <> scaleAngle (-1) (phaseAngle p))
+        rest = q <> negatePhase p
         d2 = foldr (adjustEdge (moveEnd n new)) (setNode n (Spider c rest) d1) es
     pure (addEdge n new Plain d2)
 
@@ -149,7 +162,7 @@ apply rule d = case rule of
   PiCopy n e -> do
     x <- getEdge e d
     (c, p) <- getSpider n d
-    require (isPi p) (show n ++ " has phase " ++ show p ++ ", not pi")
+    require (isPauli p && not (isZero p)) (show n ++ " has phase " ++ show p ++ ", not pi")
     noLoops n d
     require (edgeFrom x == n || edgeTo x == n) (show e ++ " is not a leg of " ++ show n)
     plain e x
@@ -157,15 +170,15 @@ apply rule d = case rule of
     (cm, pm) <- getSpider m d
     require (cm /= c) "the pi spider must meet a spider of the other colour"
     noLoops m d
+    factor <- pauliFactor p pm
     back <- case otherLegs n e d of
       [(e', x')] -> do
         require (otherEnd n x' /= m) "both legs of the pi spider go to the same spider"
         pure e'
       _ -> refuse (show n ++ " must have exactly 2 legs")
-    let negated = phase (scaleAngle (-1) (phaseAngle pm))
-        (new, d1) = capLegs m (Spider c piPhase) (otherLegs m e d) d
+    let (new, d1) = capLegs m (Spider c p) (otherLegs m e d) d
         d2 = foldr (\a -> addEdge m a Plain) d1 new
-    pure . multiply (phaseScalar pm) . setNode m (Spider cm negated)
+    pure . multiply factor . setNode m (Spider cm (if isPi p then negatePhase pm else pm))
          . deleteNode n . adjustEdge (moveEnd n m) back $ deleteEdge e d2
 
   CopyState e -> do
@@ -175,13 +188,14 @@ apply rule d = case rule of
     (ca, pa) <- getSpider a d
     (cb, pb) <- getSpider b d
     require (ca /= cb) "the two spiders must have different colours"
-    let isState n p = degree n d == 1 && (isZero p || isPi p)
+    let isState n p = degree n d == 1 && isPauli p
         copy n c p m q = do
           noLoops m d
+          factor <- pauliFactor p q
           let legs = otherLegs m e d
               (_, d') = capLegs m (Spider c p) legs d
           pure . multiply (sqrt2Pow (1 - length legs))
-               . multiply (if isPi p then phaseScalar q else mempty)
+               . multiply factor
                . deleteNode n . deleteNode m $ deleteEdge e d'
     if isState a pa then copy a ca pa b pb
       else if isState b pb then copy b cb pb a pa
@@ -248,21 +262,25 @@ apply rule d = case rule of
     noLoops m d
     require (e `elem` map fst (incident m d)) (show e ++ " is not a leg of " ++ show m)
     let legs = otherLegs m e d
-    pis <- mapM (\(f, x) -> do
+    found <- mapM (\(f, x) -> do
       let n = otherEnd m x
       plain f x
       (c', q) <- getSpider n d
-      require (c' /= c && isPi q) (show n ++ " is not a pi spider of the other colour")
+      require (c' /= c && isPauli q && not (isZero q)) (show n ++ " is not a pi spider of the other colour")
       case otherLegs n f d of
-        [(g, y)] | otherEnd n y /= m -> pure (n, f, g)
+        [(g, y)] | otherEnd n y /= m -> pure ((n, f, g), q)
         _ -> refuse (show n ++ " must have one leg to " ++ show m ++ " and one leg elsewhere")) legs
-    let names = [n | (n, _, _) <- pis]
+    require (length (nub (map snd found)) <= 1) "the pi spiders must all have the same phase"
+    let pis = map fst found
+        q = case found of { ((_, a) : _) -> a; [] -> piPhase }
+        names = [n | (n, _, _) <- pis]
+    factor <- pauliFactor q p
     require (all (\(_, _, g) -> all (`notElem` names) [otherEnd n y | (n, _, _) <- pis, (g', y) <- incident n d, g' == g]) pis)
       "two of the pi spiders are joined to each other"
     let strip (n, f, g) = deleteNode n . adjustEdge (moveEnd n m) g . deleteEdge f
         d1 = foldr strip d pis
-        (new, d2) = addNode (Spider (opposite c) piPhase) d1
-    pure . multiply (phaseScalar p) . addEdge m new Plain . setNode m (Spider c (negatePhase p))
+        (new, d2) = addNode (Spider (opposite c) q) d1
+    pure . multiply factor . addEdge m new Plain . setNode m (Spider c (if isPi q then negatePhase p else p))
          $ adjustEdge (moveEnd m new) e d2
 
   GatherStates ns -> do
@@ -270,7 +288,7 @@ apply rule d = case rule of
     found <- mapM (`getSpider` d) ns
     require (length (nub found) == 1) "the spiders must have the same colour and phase"
     let (c, p) = case found of { (f : _) -> f; [] -> (Z, zeroPhase) }
-    require (isZero p || isPi p) "the phase must be 0 or pi"
+    require (isPauli p) "the phase must be 0 or pi"
     legs <- mapM (\n -> case incident n d of
       [(e, x)] | not (isLoop x), otherEnd n x `notElem` ns -> pure (n, e)
       _ -> refuse (show n ++ " must have one leg, to outside the group")) ns

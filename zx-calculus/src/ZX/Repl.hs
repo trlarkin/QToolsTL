@@ -7,10 +7,11 @@ module ZX.Repl
 import Data.Char (isSpace, toLower)
 import Data.List (dropWhileEnd, intercalate, isSuffixOf)
 import qualified Data.Map.Strict as M
+import qualified Data.Set as Set
 import QTools.Common.Matrix (approxEq, pretty)
 import Text.Parsec hiding (Reply)
-import ZX.Circuit (Circuit (..))
-import ZX.Circuit.Matrix (circuitMatrix)
+import ZX.Circuit
+import ZX.Circuit.Matrix (circuitMatrixAt)
 import ZX.Circuit.Parser
 import ZX.Interact (Selection (..), movesAt)
 import ZX.Layout (Layout)
@@ -20,7 +21,8 @@ import ZX.Render.Text (drawText, renderText)
 import ZX.Render.Tikz (renderTikz)
 import ZX.Rewrite
 import ZX.Rewrite.Text
-import ZX.Semantics (diagramMatrix)
+import ZX.Phase (Outcome)
+import ZX.Semantics (diagramMatrixAt)
 import qualified ZX.Session as S
 
 -- | How to show the diagram after each change.
@@ -75,13 +77,22 @@ commandHelp =
   , ("redo", "do it again, or several: redo 3")
   , ("history", "list the steps so far")
   , ("matrix", "print the diagram's matrix")
-  , ("check", "compare the diagram with the circuit's unitary")
+  , ("check", "compare the diagram with the circuit")
   , ("help", "print this")
   , ("quit", "leave") ]
 
 helpText :: String
-helpText = intercalate "\n" (["Commands"] ++ table commandHelp ++ ["", "Rules"] ++ table ruleHelp)
+helpText = intercalate "\n" (["Commands"] ++ table commandHelp ++ ["", "Rules"] ++ table ruleHelp
+                                   ++ ["", "States and measurements in a circuit"] ++ table circuitHelp)
   where table = map (\(a, b) -> "  " ++ pad 23 a ++ b)
+
+circuitHelp :: [(String, String)]
+circuitHelp =
+  [ ("init 1", "start qubit 1 in |0>; or init 1 |1>, |+>, |->")
+  , ("measure 0 -> a", "end qubit 0 and call the result a")
+  , ("measurex 0 -> a", "the same in the X basis")
+  , ("x 2 if a", "correct qubit 2 when a is 1; also z 2 if a")
+  , ("project 0 <0|", "end qubit 0 with a known result (postselection)") ]
 
 pad :: Int -> String -> String
 pad k s = s ++ replicate (max 1 (k - length s)) ' '
@@ -156,13 +167,18 @@ runLine files repl0 line = either say run (runParse command noRegister line)
         [] -> "No steps yet."
         rs -> numberedLines (map renderStep rs)
       Matrix -> withSession $ \s ->
-        if tooBig 3 s then say "Too big to print: matrix works up to 3 qubits."
-        else say (pretty (diagramMatrix (S.current s)))
+        if tooBig 3 s then say "Too big to print: matrix works up to 3 qubits, with 3 measurements."
+        else say (intercalate "\n\n" [ heading ++ pretty (diagramMatrixAt o (S.current s))
+                                     | o <- outcomes (S.circuit s)
+                                     , let heading = if hasBits s then outcomeText (S.circuit s) o ++ "\n" else "" ])
       Check -> withSession $ \s ->
-        if tooBig 6 s then say "Too big: check works up to 6 qubits."
-        else say $ if approxEq (circuitMatrix (S.circuit s)) (diagramMatrix (S.current s))
-          then "Equal to the circuit's unitary, scalar included."
-          else "NOT equal to the circuit's unitary. This is a bug: please save the derivation and report it."
+        if tooBig 6 s then say "Too big: check works up to 6 qubits, or fewer with many measurements."
+        else say $ if and [ approxEq (circuitMatrixAt o (S.circuit s)) (diagramMatrixAt o (S.current s))
+                          | o <- outcomes (S.circuit s) ]
+          then "Equal to the circuit" ++ (if isUnitary (S.circuit s) then "'s unitary" else "")
+               ++ (if hasBits s then " for all " ++ show (length (outcomes (S.circuit s))) ++ " measurement outcomes" else "")
+               ++ ", scalar included."
+          else "NOT equal to the circuit. This is a bug: please save the derivation and report it."
       Rewrite rs -> withSession $ \s -> perform s rs
 
     -- Any other line cancels a pending confirmation.
@@ -222,7 +238,13 @@ runLine files repl0 line = either say run (runParse command noRegister line)
             note' = if null note then "" else note ++ "\n"
             done text = pure (Reply next text False)
 
-    tooBig k s = qubitCount (S.circuit s) > k
+    -- Each measurement doubles the number of matrices.
+    tooBig k s = qubitCount (S.circuit s) > k || qubitCount (S.circuit s) + length (circuitBits (S.circuit s)) > k + 3
+    hasBits = not . null . circuitBits . S.circuit
+
+-- | Such as @a=0 b=1@.
+outcomeText :: Circuit -> Outcome -> String
+outcomeText c o = unwords [show b ++ "=" ++ (if Set.member b o then "1" else "0") | b <- circuitBits c]
 
 numberedLines :: [String] -> String
 numberedLines xs = intercalate "\n" [pad 5 (show i ++ ".") ++ x | (i, x) <- zip [1 :: Int ..] xs]

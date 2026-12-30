@@ -9,12 +9,13 @@ import Test.Tasty.HUnit
 import Test.Tasty.QuickCheck (testProperty)
 import ZX.Circuit
 import ZX.Circuit.Convert (fromCircuit)
-import ZX.Circuit.Matrix (circuitMatrix)
+import ZX.Circuit.Matrix (circuitMatrix, circuitMatrixAt)
 import ZX.Circuit.Parser
 import ZX.Diagram
 import Data.IORef
 import Data.List (isInfixOf, sort, subsequences)
 import qualified Data.Map.Strict as M
+import qualified Data.Set as Set
 import ZX.Interact
 import ZX.Layout
 import ZX.Parse (parseAngle)
@@ -26,7 +27,7 @@ import ZX.Repl
 import ZX.Rewrite
 import ZX.Rewrite.Text
 import qualified ZX.Session as S
-import ZX.Semantics (diagramMatrix)
+import ZX.Semantics (diagramMatrixAt)
 
 main :: IO ()
 main = defaultMain $ testGroup "zx-calculus"
@@ -38,7 +39,11 @@ main = defaultMain $ testGroup "zx-calculus"
   , testGroup "circuits"
       [ testProperty "conversion gives the circuit's unitary" conversion
       , testCase "each gate alone" eachGate
-      , testCase "Bell circuit" bell ]
+      , testCase "Bell circuit" bell
+      , testProperty "states, measurements and corrections convert, for every outcome" openConversion
+      , testCase "teleportation" teleports
+      , testCase "each state and measurement" kets
+      , testCase "qubits and results are used in order" circuitErrors ]
   , testGroup "session"
       [ testProperty "rules survive printing and reading" rewriteRoundTrip
       , testProperty "circuits survive printing and reading" circuitRoundTrip
@@ -48,6 +53,7 @@ main = defaultMain $ testGroup "zx-calculus"
       , testProperty "every picture can be drawn" pictures ]
   , testGroup "repl"
       [ testCase "two CNOTs cancel" replCancel
+      , testCase "teleportation" replTeleport
       , testCase "unsaved steps and files are not lost silently" replGuards
       , testCase "an edited derivation with a bad step is refused" replTampered
       , testCase "display setting" replDisplay ]
@@ -74,7 +80,12 @@ ruleName :: Rewrite -> String
 ruleName = head' . words . show where head' = concat . take 1
 
 same :: Diagram -> Diagram -> Bool
-same a b = approxEq (diagramMatrix a) (diagramMatrix b)
+same a b = and [ approxEq (diagramMatrixAt o a) (diagramMatrixAt o b)
+               | o <- map Set.fromList (subsequences testBits) ]
+
+-- | The measurement results in random diagrams.
+testBits :: [Bit]
+testBits = [Bit "a", Bit "b"]
 
 -- | Random diagrams on which the rule applies, so no case is vacuous.
 soundRule :: String -> Property
@@ -129,7 +140,9 @@ soundOnAnyMove = withNumTests 3000 $ forAll genDiagram $ \d -> forAll genMove $ 
       , GatherBialgebra <$> some' node, GatherPi <$> node <*> edge, GatherStates <$> some' node, AddPair <$> node <*> node ]
 
 genPhase :: Gen Phase
-genPhase = frequency
+genPhase = (<>) <$> angles <*> frequency [(3, pure zeroPhase), (1, bitPhase <$> elements testBits)]
+ where
+ angles = frequency
   [ (4, pure zeroPhase), (3, pure piPhase)
   , (2, phase . piTimes . (/ 4) . fromIntegral <$> chooseInt (0, 7))
   , (1, phase . radians . (/ 10) . fromIntegral <$> chooseInt (-50, 50)) ]
@@ -207,8 +220,87 @@ gatesOn t qs = concat
   , [g | a : b : _ <- [qs], g <- [CX a b, CZ a b, Swap a b]]
   , [CCX a b c | [a, b, c] <- [qs]] ]
 
+-- | A circuit that also prepares, measures and corrects qubits. The first list
+-- is the qubits in use, the second the results so far.
+genOpenCircuit :: Gen Circuit
+genOpenCircuit = do
+  n <- chooseInt (1, 3)
+  ins <- sublistOf [0 .. n - 1]
+  let first = [q | q <- [0 .. n - 1], q `notElem` ins]
+  start <- vectorOf (length first) ket
+  steps <- chooseInt (0, 10)
+  Circuit n . (zipWith Init start first ++) <$> go n steps [0 .. n - 1] []
+  where
+    ket = elements [minBound .. maxBound]
+    go :: Int -> Int -> [Int] -> [Bit] -> Gen [Gate]
+    go _ 0 _ _ = pure []
+    go n k live known = do
+      qs <- shuffle live
+      t <- genAngle
+      s <- ket
+      basis <- elements [ZBasis, XBasis]
+      let new = Bit ("m" ++ show (length known))
+      g <- frequency $
+        [ (6, elements (gatesOn t qs)) | not (null live) ]
+        ++ [ (2, elements [Measure basis q new, Project s q]) | q : _ <- [qs] , length known < 3 ]
+        ++ [ (3, elements [f b q | f <- [IfX, IfZ], b <- known]) | q : _ <- [qs], not (null known) ]
+        ++ [ (3, elements [Init s q | q <- dead]) | let dead = [q | q <- [0 .. n - 1], q `notElem` live], not (null dead) ]
+      let (live', known') = case g of
+            Measure _ q b -> (filter (/= q) live, b : known)
+            Project _ q   -> (filter (/= q) live, known)
+            Init _ q      -> (q : live, known)
+            _             -> (live, known)
+      if null live && n == 0 then pure [] else (g :) <$> go n (k - 1) live' known'
+
 converts :: Circuit -> Bool
-converts c = either (const False) (approxEq (circuitMatrix c) . diagramMatrix) (fromCircuit c)
+converts c = case fromCircuit c of
+  Left _  -> False
+  Right d -> and [approxEq (circuitMatrixAt o c) (diagramMatrixAt o d) | o <- outcomes c]
+
+openConversion :: Property
+openConversion = withNumTests 500 $ forAll genOpenCircuit $ \c ->
+  classify (not (null (circuitBits c))) "has a measurement" $
+  classify (any isCorrection (gates c)) "has a correction" (converts c)
+  where isCorrection g = case g of { IfX _ _ -> True; IfZ _ _ -> True; _ -> False }
+
+teleportation :: String
+teleportation = "init 1; init 2; h 1; cx 1 2; cx 0 1; h 0; measure 0 -> a; measure 1 -> b; x 2 if b; z 2 if a"
+
+-- | Half the identity for each outcome, so each has probability 1/4. Without
+-- the corrections only a = b = 0 works.
+teleports :: Assertion
+teleports = do
+  c <- either assertFailure pure (parseCircuit teleportation)
+  let plain = c { gates = take 8 (gates c) }
+      half = fromLists [[0.5, 0], [0, 0.5]]
+  (circuitInputs c, circuitOutputs c) @?= ([0], [2])
+  map (\o -> approxEq half (circuitMatrixAt o c)) (outcomes c) @?= [True, True, True, True]
+  map (\o -> approxEq half (circuitMatrixAt o plain)) (outcomes c) @?= [True, False, False, False]
+  assertBool "diagram" (converts c && converts plain)
+
+-- | Each state and measurement against its vector.
+kets :: Assertion
+kets = do
+  let r = 1 / sqrt 2
+      vectors = [("|0>", [1, 0]), ("|1>", [0, 1]), ("|+>", [r, r]), ("|->", [r, -r])]
+  mapM_ (\(k, v) -> matches ("init 0 " ++ k) Set.empty (map pure v)) vectors
+  mapM_ (\(k, v) -> matches ("project 0 <" ++ take 1 (drop 1 k) ++ "|") Set.empty [v]) vectors
+  mapM_ (\(src, o, v) -> matches src (Set.fromList o) [v])
+    [ ("measure 0 -> a", [], [1, 0]), ("measure 0 -> a", [Bit "a"], [0, 1])
+    , ("measurex 0 -> a", [], [r, r]), ("measurex 0 -> a", [Bit "a"], [r, -r]) ]
+  where
+    matches src o want = do
+      c <- either assertFailure pure (parseCircuit src)
+      assertBool src (approxEq (fromLists want) (circuitMatrixAt o c) && converts c)
+
+circuitErrors :: Assertion
+circuitErrors = mapM_ check
+  [ ("measure 0 -> a; h 0", "after it was measured"), ("h 0; init 0", "still in use")
+  , ("x 0 if a", "comes before a is measured"), ("measure 0 -> a; measure 1 -> a", "both called a")
+  , ("measure 0 -> a; cx 0 1", "after it was measured") ]
+  where check (src, want) = case parseCircuit src >>= fromCircuit of
+          Left e | want `isInfixOf` e -> pure ()
+          other -> assertFailure (show src ++ " gave " ++ show other)
 
 conversion :: Property
 conversion = forAll genCircuit converts
@@ -248,7 +340,8 @@ parserErrors = mapM_ check
   , ("h 0 1", "expected end of statement"), ("rz(pi*pi) 0", "the angle must be")
   , ("rz(1/0) 0", "the angle must be"), ("rz(pi/4 0", "column 9"), ("h 9999999999", "too large")
   , ("qreg q[2]; h q[2]", "there is no qubit 2"), ("qreg q[2]; h r[0]", "unknown register")
-  , ("qubits 2; h 2", "there is no qubit 2"), ("measure q[0] -> c[0]", "unexpected gate \"measure\"") ]
+  , ("qubits 2; h 2", "there is no qubit 2"), ("measure 0", "to name the result"), ("measure 0 -> n2", "unexpected")
+  , ("measure 0 -> a; h 0 if a", "only x and z"), ("init 0 |2>", "expected 0, 1, + or -") ]
   where check (src, want) = case parseCircuit src of
           Left e | want `isInfixOf` e -> pure ()
           other -> assertFailure (show src ++ " gave " ++ show other)
@@ -260,7 +353,7 @@ angleRoundTrip = forAll genAngle $ \a -> parseAngle (showAngle a) === Right a
 
 genAnyRewrite :: Gen Rewrite
 genAnyRewrite = oneof
-  [ Fuse <$> edge, Unfuse <$> node <*> resize 3 (listOf edge) <*> (phase <$> genAngle)
+  [ Fuse <$> edge, Unfuse <$> node <*> resize 3 (listOf edge) <*> ((<>) <$> (phase <$> genAngle) <*> genPhase)
   , RemoveIdentity <$> node, InsertIdentity <$> edge <*> elements [Z, X]
   , RemoveLoop <$> edge, ColourChange <$> node, PiCopy <$> node <*> edge
   , CopyState <$> edge, Bialgebra <$> edge, Hopf <$> edge <*> edge
@@ -272,12 +365,12 @@ rewriteRoundTrip :: Property
 rewriteRoundTrip = forAll genAnyRewrite $ \r -> parseRewrite (renderRewrite r) === Right r
 
 circuitRoundTrip :: Property
-circuitRoundTrip = forAll genCircuit $ \c -> parseCircuit (renderCircuit c) === Right c
+circuitRoundTrip = forAll (oneof [genCircuit, genOpenCircuit]) $ \c -> parseCircuit (renderCircuit c) === Right c
 
 -- | A circuit with a few random valid steps.
 genSession :: Gen S.Session
 genSession = do
-  c <- genCircuit
+  c <- oneof [genCircuit, genOpenCircuit]
   steps <- chooseInt (0, 6)
   go steps (either error id (S.start c))
   where
@@ -355,6 +448,21 @@ replCancel = do
   has "undo 5" (later !! 2)
   has "redo 5" (later !! 3)
   has "expected" (later !! 4)
+
+-- | The whole proof: teleportation is a wire, for every outcome.
+replTeleport :: Assertion
+replTeleport = do
+  (outs, _) <- play [] ["set display off", "circuit " ++ teleportation, "check", "matrix"]
+  (later, _) <- play [] (["set display off", "circuit " ++ teleportation] ++ proof ++ ["show", "check"])
+  has "all 4 measurement outcomes" (outs !! 2)
+  has "a=1 b=0\n0.500" (outs !! 3)
+  -- One wire, from the input to the output, times 1/2.
+  last (init later) `endsWith` "n0   in 0          e13--n11\nn11  out 0         e13--n0\nscalar  sqrt(2)^(-2)"
+  has "all 4 measurement outcomes" (last later)
+  where
+    proof = [ "colour n1", "fuse e0", "fuse e1", "unid n1", "fuse e8", "fuse e7", "colour n7", "fuse e6"
+            , "fuse e11", "unid n2", "fuse e12", "unid n5" ]
+    endsWith whole part = assertBool whole (drop (length whole - length part) whole == part)
 
 replGuards :: Assertion
 replGuards = do

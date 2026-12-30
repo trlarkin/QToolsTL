@@ -3,13 +3,20 @@
 -- An angle is @a·π + b@ radians with @a@ and @b@ rational. Because π is
 -- irrational this form is unique, so equality is exact for angles like
 -- @3π/4@ and for decimals like @0.3@.
+--
+-- A phase can also contain measurement results: @aπ@ is 0 or π, depending on
+-- the unknown bit @a@.
 module ZX.Phase
   ( Angle (..), piTimes, radians, scaleAngle, showAngle, angleToDouble
-  , Phase, phase, phaseAngle, zeroPhase, piPhase, isZero, isPi, phaseFactor, prettyPhase, negatePhase
+  , Phase, phase, bitPhase, negatePhase, phaseParts, zeroPhase, piPhase
+  , isZero, isPi, isPauli, phaseFactor, prettyPhase
+  , Bit (..), Outcome
   ) where
 
 import Data.Complex (Complex, cis)
 import Data.Fixed (mod')
+import Data.List (intercalate)
+import qualified Data.Set as S
 import Data.Ratio (denominator, numerator)
 
 -- | Not reduced modulo 2π: Rz(2π) = −1, so gates need the full angle.
@@ -50,38 +57,69 @@ showAngle (Angle a b)
     over 1 = ""
     over d = "/" ++ show d
 
--- | An angle modulo 2π, as carried by a spider.
-newtype Phase = Phase Angle deriving (Eq, Ord)
+-- | The name of a measurement result, which is 0 or 1.
+newtype Bit = Bit String deriving (Eq, Ord)
 
-instance Show Phase where show (Phase a) = showAngle a
-instance Semigroup Phase where Phase a <> Phase b = phase (a <> b)
+instance Show Bit where show (Bit b) = b
+
+-- | One result for every measurement: the bits that are 1.
+type Outcome = S.Set Bit
+
+-- | An angle modulo 2π, plus π for each of the bits, as carried by a spider.
+data Phase = Phase Angle (S.Set Bit) deriving (Eq, Ord)
+
+-- | Bits come first, as in @a*pi+pi/4@. "ZX.Parse" reads this back.
+instance Show Phase where show = showPhaseWith "*pi" showAngle
+
+-- | A bit that appears twice contributes 2π or 0, so it cancels.
+instance Semigroup Phase where
+  Phase a s <> Phase b t = Phase (reduce (a <> b)) (S.difference (S.union s t) (S.intersection s t))
 instance Monoid Phase where mempty = zeroPhase
 
 phase :: Angle -> Phase
-phase (Angle a b) = Phase (Angle (a `mod'` 2) b)
+phase a = Phase (reduce a) S.empty
 
-phaseAngle :: Phase -> Angle
-phaseAngle (Phase a) = a
+reduce :: Angle -> Angle
+reduce (Angle a b) = Angle (a `mod'` 2) b
 
+-- | π if the bit is 1, else 0.
+bitPhase :: Bit -> Phase
+bitPhase = Phase mempty . S.singleton
+
+-- | −aπ is aπ modulo 2π, so only the angle changes.
 negatePhase :: Phase -> Phase
-negatePhase (Phase a) = phase (scaleAngle (-1) a)
+negatePhase (Phase a s) = Phase (reduce (scaleAngle (-1) a)) s
+
+-- | The bits, and the angle without them.
+phaseParts :: Phase -> ([Bit], Angle)
+phaseParts (Phase a s) = (S.toList s, a)
 
 zeroPhase, piPhase :: Phase
-zeroPhase = Phase mempty
-piPhase = Phase (piTimes 1)
+zeroPhase = phase mempty
+piPhase = phase (piTimes 1)
 
-isZero, isPi :: Phase -> Bool
+isZero, isPi, isPauli :: Phase -> Bool
 isZero = (== zeroPhase)
 isPi = (== piPhase)
+-- | 0 or π for every outcome.
+isPauli (Phase a _) = a `elem` [mempty, piTimes 1]
 
--- | exp(iα)
-phaseFactor :: Phase -> Complex Double
-phaseFactor (Phase a) = cis (angleToDouble a)
+-- | exp(iα), given the measurement results.
+phaseFactor :: Outcome -> Phase -> Complex Double
+phaseFactor ones (Phase a s) = (if odd (S.size (S.intersection ones s)) then negate else id) (cis (angleToDouble a))
 
 -- | For pictures: @3*pi/4@ as 3π/4.
 prettyPhase :: Phase -> String
-prettyPhase = go . show
+prettyPhase = showPhaseWith "π" (go . showAngle)
   where go ('*' : 'p' : 'i' : r) = 'π' : go r
         go ('p' : 'i' : r)       = 'π' : go r
         go (c : r)               = c : go r
         go []                    = []
+
+-- | Given how to end a bit's term and how to show an angle.
+showPhaseWith :: String -> (Angle -> String) -> Phase -> String
+showPhaseWith times angleText (Phase a s)
+  | S.null s  = angleText a
+  | a == mempty = bits
+  | otherwise = bits ++ (if take 1 (angleText a) == "-" then "" else "+") ++ angleText a
+  where bits = intercalate "+" [b ++ times | Bit b <- S.toList s]

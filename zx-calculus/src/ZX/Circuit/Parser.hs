@@ -4,6 +4,8 @@
 -- > h 0; cx 0 1; rz(pi/4) 1
 -- > qreg q[2]; h q[0]; cx q[0],q[1];
 --
+-- > init 1 |+>; measure 0 -> a; x 1 if a
+--
 -- Statements end with a semicolon or a new line. Comments start with @//@ or
 -- @#@. Use @qubits 3@ or @qreg q[3]@ before the gates to fix the number of
 -- qubits; otherwise it is the highest one used, plus one.
@@ -68,8 +70,13 @@ statement = do
         g <- p
         let qs = gateQubits g
         when (nub qs /= qs) $ fail (name ++ " uses a qubit twice")
-        pure (Just g)
+        Just <$> (keyword "if" *> (bit >>= conditional g) <|> pure g)
   where
+    keyword k = try (word >>= \w -> if w == k then pure () else parserZero) <?> ""
+    conditional g b = case g of
+      PauliX q -> pure (IfX b q)
+      PauliZ q -> pure (IfZ b q)
+      _        -> fail "only x and z can depend on a measurement"
     declare r n = do
       old <- getState
       when (old /= Nothing) $ fail "the number of qubits is already set"
@@ -82,14 +89,22 @@ gateParsers = M.fromList
   , ("t", one (turn (1 / 4))), ("tdg", one (turn (-1 / 4)))
   , ("p", rotation P), ("u1", rotation P), ("rz", rotation Rz), ("rx", rotation Rx)
   , ("cx", two CX), ("cnot", two CX), ("cz", two CZ), ("swap", two Swap)
-  , ("ccx", three CCX), ("toffoli", three CCX) ]
+  , ("ccx", three CCX), ("toffoli", three CCX)
+  , ("init", flip Init <$> qubit <*> option Zero (between (char '|') (symbol '>') ket))
+  , ("project", flip Project <$> qubit <*> between (char '<') (symbol '|') ket)
+  , ("measure", measure ZBasis), ("measurex", measure XBasis) ]
   where
     turn = P . piTimes
+    ket = choice [k <$ char c | (k, c) <- kets] <?> "0, 1, + or -"
+    measure b = Measure b <$> qubit <*> (try (string "->") *> blanks *> bit <?> "\"-> a\", to name the result")
     one f = f <$> qubit
     two f = f <$> qubit <*> next
     three f = f <$> qubit <*> next <*> next
     next = optional (symbol ',') *> qubit
     rotation f = f <$> parens angle <*> qubit
+
+kets :: [(Ket, Char)]
+kets = [(Zero, '0'), (One, '1'), (Plus, '+'), (Minus, '-')]
 
 -- | @0@, or @q[0]@ when the register @q@ is declared.
 qubit :: Parser Register Int
@@ -108,10 +123,21 @@ qubit = (do
 renderCircuit :: Circuit -> String
 renderCircuit (Circuit n gs) = intercalate "; " (("qubits " ++ show n) : map one gs)
   where
-    one g = unwords (name g : map show (gateQubits g))
+    one g = unwords (name g : map show (gateQubits g)) ++ after g
+    after g = case g of
+      Init k _      -> " |" ++ ket k ++ ">"
+      Project k _   -> " <" ++ ket k ++ "|"
+      Measure _ _ b -> " -> " ++ show b
+      IfX b _       -> " if " ++ show b
+      IfZ b _       -> " if " ++ show b
+      _             -> ""
+    ket k = [c | (k', c) <- kets, k' == k]
     name g = case g of
       H _ -> "h"; PauliX _ -> "x"; PauliY _ -> "y"; PauliZ _ -> "z"
       P t _ -> "p(" ++ showAngle t ++ ")"
       Rz t _ -> "rz(" ++ showAngle t ++ ")"
       Rx t _ -> "rx(" ++ showAngle t ++ ")"
       CX _ _ -> "cx"; CZ _ _ -> "cz"; Swap _ _ -> "swap"; CCX {} -> "ccx"
+      Init _ _ -> "init"; Project _ _ -> "project"
+      Measure ZBasis _ _ -> "measure"; Measure XBasis _ _ -> "measurex"
+      IfX _ _ -> "x"; IfZ _ _ -> "z"

@@ -1,6 +1,7 @@
 -- | A diagram as a TikZ picture. It needs only @\\usepackage{tikz}@.
 module ZX.Render.Tikz (renderTikz) where
 
+import Data.List (intercalate)
 import qualified Data.Map.Strict as M
 import Text.Printf (printf)
 import ZX.Diagram
@@ -23,7 +24,7 @@ renderTikz ps d = unlines $
         (style, label) = case v of
           Input _    -> ("port", "")
           Output _   -> ("port", "")
-          Spider c p -> (show c, if isZero p then "" else "$" ++ tex (show p) ++ "$")
+          Spider c p -> (show c, if isZero p then "" else "$" ++ texPhase p ++ "$")
     edge (e, Edge a b k) = printf "  \\draw[%s] (%s) %s (%s);" style (show a) path (show b)
       where
         style = case k of { Plain -> ""; Hadamard -> "hadamard" } :: String
@@ -36,6 +37,12 @@ renderTikz ps d = unlines $
         path | a == b    = "to[loop above]"
              | out == 0  = "--"
              | otherwise = printf "to[bend %s=%.0f]" (if out > 0 then "left" else "right" :: String) angle :: String
+
+-- | Bits first, as in @a\\pi+\\pi/4@.
+texPhase :: Phase -> String
+texPhase p = case phaseParts p of
+  ([], a) -> tex (showAngle a)
+  (bs, a) -> intercalate "+" (["\\mathit{" ++ show b ++ "}\\pi" | b <- bs] ++ [tex (showAngle a) | a /= mempty])
 
 -- | @3*pi/4@ as @3\\pi/4@.
 tex :: String -> String

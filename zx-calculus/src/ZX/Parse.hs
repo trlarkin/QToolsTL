@@ -2,10 +2,10 @@
 module ZX.Parse
   ( Parser, runParse
   , blanks, comment, lexeme, symbol, word, identifier, natural
-  , parens, brackets, angle, parseAngle
+  , parens, brackets, angle, parseAngle, bit, phaseText
   ) where
 
-import Data.Char (toLower)
+import Data.Char (isDigit, toLower)
 import Data.List (intercalate)
 import Data.Ratio ((%))
 import Text.Parsec
@@ -67,6 +67,25 @@ brackets = between (symbol '[') (symbol ']')
 parseAngle :: String -> Either String Angle
 parseAngle = runParse (angle <* eof) ()
 
+-- | The name of a measurement result. Names that read as something else in a
+-- command, such as @pi@, @n2@ or @e3@, are refused.
+bit :: Parser u Bit
+bit = lexeme (try (do
+  b <- (:) <$> letter <*> many (quiet alphaNum)
+  let reserved = map toLower b `elem` ["pi", "if", "π"]
+        || (take 1 (map toLower b) `elem` ["n", "e"] && not (null (drop 1 b)) && all isDigit (drop 1 b))
+  if reserved then unexpected (show b) else pure (Bit b))) <?> "name for a measurement result"
+
+-- | A phase such as @a*pi+pi/4@, with any measurement results first.
+phaseText :: Parser u Phase
+phaseText = do
+  bits <- many (try (bit <* symbol '*' <* piSign) <* optional (symbol '+'))
+  rest <- (if null bits then id else option mempty) (phase <$> angle)
+  pure (mconcat (map bitPhase bits) <> rest)
+
+piSign :: Parser u ()
+piSign = lexeme (() <$ char 'π' <|> () <$ try (string "pi" <* notFollowedBy alphaNum))
+
 -- | Arithmetic on numbers and pi, as long as the result is a·π + b.
 angle :: Parser u Angle
 angle = expression >>= maybe (fail "the angle must be a number plus a multiple of pi") pure
@@ -80,7 +99,7 @@ expression = buildExpressionParser table term <?> "angle"
               , Infix (lift2 (\a b -> a <> scaleAngle (-1) b) <$ symbol '-') AssocLeft] ]
     slash = try (symbol '/' <* notFollowedBy (char '/'))
     term = parens expression
-       <|> Just (piTimes 1) <$ lexeme (() <$ char 'π' <|> () <$ try (string "pi" <* notFollowedBy alphaNum))
+       <|> Just (piTimes 1) <$ piSign
        <|> Just . radians <$> decimal
     lift2 f a b = f <$> a <*> b
     times a b = do

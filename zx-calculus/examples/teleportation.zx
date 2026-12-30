@@ -1,0 +1,14 @@
+# ZX derivation
+circuit init 1; init 2; h 1; cx 1 2; cx 0 1; h 0; measure 0 -> a; measure 1 -> b; x 2 if b; z 2 if a
+colour n1
+fuse e0
+fuse e1
+unid n1
+fuse e8
+fuse e7
+colour n7
+fuse e6
+fuse e11
+unid n2
+fuse e12
+unid n5

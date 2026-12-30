@@ -1,6 +1,6 @@
 -- | The matrix of a diagram, by tensor contraction. This is how the rules are
 -- tested, so it shares no code with "ZX.Rewrite".
-module ZX.Semantics (diagramMatrix) where
+module ZX.Semantics (diagramMatrix, diagramMatrixAt) where
 
 import Data.Array (Array, listArray, (!))
 import Data.Bits (shiftL, testBit, (.|.))
@@ -9,7 +9,8 @@ import Data.List (minimumBy, nub, partition, union)
 import Data.Ord (comparing)
 import QTools.Common.Matrix (Matrix, matrix)
 import ZX.Diagram
-import ZX.Phase (phaseFactor)
+import qualified Data.Set as S
+import ZX.Phase (Outcome, phaseFactor)
 import ZX.Scalar (scalarValue)
 
 -- | A function of some bits. The first variable is the lowest index bit.
@@ -29,11 +30,15 @@ variables (Factor vs _) = vs
 
 -- | Outputs index rows and inputs index columns; qubit 0 is the leftmost
 -- tensor factor. The cost grows with the width of the diagram, so keep it to
--- small ones.
+-- small ones. Any measurement results count as 0.
 diagramMatrix :: Diagram -> Matrix
-diagramMatrix d = matrix (2 ^ length outs) (2 ^ length ins) $ \r c ->
+diagramMatrix = diagramMatrixAt S.empty
+
+-- | The matrix for these measurement results.
+diagramMatrixAt :: Outcome -> Diagram -> Matrix
+diagramMatrixAt ones d = matrix (2 ^ length outs) (2 ^ length ins) $ \r c ->
   let env = (`lookup` (zip outs (bitsOf (length outs) r) ++ zip ins (bitsOf (length ins) c)))
-  in scalarValue (scalar d) * product [value f (maybe False id . env) | f <- open]
+  in scalarValue ones (scalar d) * product [value f (maybe False id . env) | f <- open]
   where
     ins = inputs d
     outs = outputs d
@@ -42,7 +47,7 @@ diagramMatrix d = matrix (2 ^ length outs) (2 ^ length ins) $ \r c ->
     spiders = [(n, p) | (n, Spider _ p) <- nodes d]
 
     -- Each spider is one bit in its own basis.
-    spiderF (n, p) = tabulate [n] (\b -> if b n then phaseFactor p else 1)
+    spiderF (n, p) = tabulate [n] (\b -> if b n then phaseFactor ones p else 1)
 
     -- Going between bases, like a Hadamard edge, costs one Ĥ.
     edgeF (Edge a b k) = tabulate (nub [a, b]) $ \bit ->
