@@ -21,6 +21,7 @@ import ZX.Layout (Point, clearSpot)
 import ZX.Render.Svg
 import ZX.Render.Text (renderNode, renderScalar)
 import ZX.Repl
+import ZX.Rewrite (Rewrite (ColourChange))
 import ZX.Rewrite.Text (renderStep, sentence)
 import qualified ZX.Session as S
 
@@ -151,6 +152,7 @@ page gui w = void $ do
         (Just _, Nothing) -> heading "Slide, click, circle" =<< mapM (\t -> UI.p # set text t)
           [ "Drag a spider along its lines. Let go on top of a neighbour to fuse, or carry on past it to pass through."
           , "Click a spider or an edge to see every rule that fits it."
+          , "Double-click a spider to change its colour."
           , "Drag around a group, starting on empty space, to see what can be done with it."
           , "Turn on Arrange to move things freely without changing the diagram." ]
       steps <- case session (repl g) of
@@ -218,6 +220,14 @@ page gui w = void $ do
       let g'' = g' { pointer = Up, stale = False }
       g'' <$ drawAll g''
     Nothing -> pure g
+  -- The first of the two clicks has selected the spider.
+  on (domEvent "dblclick") canvas $ const $ change $ \g -> case (session (repl g), selected g) of
+    (Just s, Just (One (OnNode n))) | Just (Spider _ _) <- lookupNode n (S.current s) -> do
+      g' <- if arrange g
+        then pure g { messages = "Turn off Arrange to change colours." : messages g }
+        else liftIO (execute (renderStep [ColourChange n]) g)
+      g' <$ drawAll g'
+    _ -> pure g
   on UI.leave canvas $ const $ change $ \g -> case pointer g of
     Up -> pure g
     _  -> let g' = g { pointer = Up, stale = False } in g' <$ draw g'

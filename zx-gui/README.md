@@ -21,6 +21,7 @@ headers first (`sudo apt install zlib1g-dev`).
 | Drag past a neighbour | It passes through, if a rule allows it (below) |
 | Drag a two-legged spider past the middle of a Hadamard edge | It changes colour |
 | Click a spider or an edge | Every rule that fits it |
+| Double-click a spider | It changes colour, and each leg gains or loses a Hadamard |
 | Drag a loop around a group, starting on empty space | What the rules can do with that group |
 | Turn on **Arrange**, then drag | Moves things freely, for looks only |
 
