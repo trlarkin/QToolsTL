@@ -57,6 +57,8 @@ main = defaultMain $ testGroup "zx-calculus"
       , testProperty "a saved derivation loads to the same diagram" savedRoundTrip
       , testProperty "undo and redo are inverse" undoRedo
       , testProperty "layout covers every node, apart, and keeps old ones still" layoutStable
+      , testProperty "tidy straightens a circuit" tidyCircuit
+      , testProperty "tidy places every node, apart" tidyCovers
       , testProperty "every picture can be drawn" pictures
       , testProperty "labels never cover each other or a spider" labelsClear
       , testProperty "terminal labels are all readable" terminalLabels
@@ -478,6 +480,34 @@ undoRedo = forAllBlind genSession $ \s -> case S.undo s of
   Just s' -> length (S.history s') === length (S.history s) - 1
              .&&. fmap S.current (S.redo s') === Just (S.current s)
              .&&. fmap S.history (S.redo s') === Just (S.history s)
+
+-- | Tidy turns any picture of a circuit back into one where every edge runs
+-- along a wire or straight across, however much the picture was changed.
+tidyCircuit :: Property
+tidyCircuit = forAllShow (genCircuit `suchThat` (not . any swaps . gates)) renderCircuit $ \c ->
+  forAll (vectorOf 60 ((,) <$> choose (0, 6) <*> choose (0, 3))) $ \mess ->
+    let s0 = either error id (S.start c)
+        ids = map fst (nodes (S.current s0))
+        tidied = S.tidy s0
+        messy = S.tidy (foldr (uncurry S.moveNode) s0 (zip ids mess))
+    in label' (sloped messy) $ counterexample (show (S.places tidied)) (sloped tidied === 0)
+  where
+    swaps g = case g of { Swap _ _ -> True; _ -> False }
+    label' k = classify (k == 0) "straight again after a mess"
+
+-- | Edges that are neither level nor upright.
+sloped :: S.Session -> Int
+sloped s = length [() | (_, Edge a b _) <- edges (S.current s), let { (x, y) = S.places s M.! a; (u, v) = S.places s M.! b }
+                      , abs (x - u) > 0.01, abs (y - v) > 0.01]
+
+-- | Tidy on diagrams in the middle of a derivation.
+tidyCovers :: Property
+tidyCovers = forAllBlind genSession $ \s ->
+  let ps = S.places (S.tidy s)
+      pts = M.elems ps
+  in counterexample (show ps) $ conjoin
+       [ M.keys ps === map fst (nodes (S.current s))
+       , property (and [max (abs (a - c)) (abs (b - e)) > 0.9 | (i, (a, b)) <- zip [0 :: Int ..] pts, (c, e) <- drop (i + 1) pts]) ]
 
 layoutStable :: Property
 layoutStable = forAllBlind genSession $ \s ->

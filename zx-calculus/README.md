@@ -51,6 +51,7 @@ rule again, so a file with an invalid step is refused.
 | `ZX.Session` | A derivation: circuit, current diagram, undo, redo, save and load |
 | `ZX.Interact` | What sliding a spider and circling a group mean, for `zx-gui` |
 | `ZX.Repl` | The commands. `app/Main.hs` adds the terminal. |
+| `ZX.Layout.Circuit` | What `tidy` does: wires run level, and the links between them stand upright where they can |
 | `ZX.Layout`, `ZX.Render.*` | Where to draw each node, and the text, SVG and TikZ pictures |
 | `ZX.Parse`, `ZX.Circuit.Parser`, `ZX.Rewrite.Text` | Parsec parsers |
 | `ZX.Semantics` | The matrix of a diagram |

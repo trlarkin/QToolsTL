@@ -1,5 +1,5 @@
 -- | Where to draw each node. A layout never affects what a diagram means.
-module ZX.Layout (Point, Layout, layout, relayout, Bend, bends, control, curvePoints, clearSpot, makeRoom) where
+module ZX.Layout (Point, Layout, layout, relayout, Bend, bends, control, curvePoints, clearSpot, makeRoom, distance) where
 
 import Data.List (sortOn)
 import qualified Data.Map.Strict as M
@@ -72,15 +72,27 @@ bends ps d = M.fromList (concatMap spread (M.elems groups))
     groups = M.fromListWith (flip (++))
       [((min a b, max a b), [(e, a <= b)]) | (e, Edge a b _) <- M.toList (edgeMap d), a /= b]
     spread es@((e, _) : _) =
-      let base = if blocked (edgeMap d M.! e) then 0.5 else 0
+      let base = around (edgeMap d M.! e)
           k = length es
           slots | k == 1 = [base]
-                | base > 0 = [base + 0.35 * fromIntegral i | i <- [0 .. k - 1]]
+                | base /= 0 = [base + signum base * 0.35 * fromIntegral i | i <- [0 .. k - 1]]
                 | otherwise = [0.5 * (fromIntegral i - fromIntegral (k - 1) / 2) | i <- [0 .. k - 1]]
       in [(e', if forward then s else negate s) | ((e', forward), s) <- zip es slots]
     spread [] = []
-    blocked (Edge a b _) = or
-      [ distance (ps M.! a) (ps M.! b) p < 0.3 | (n, p) <- M.toList ps, n /= a, n /= b ]
+    -- The smallest bend that leads the edge clear of other nodes, or else the
+    -- one that leads it furthest from them.
+    around (Edge a b k)
+      | and [distance (ps M.! a) (ps M.! b) p >= 0.3 | p <- others] = 0
+      | otherwise = case [x | (x, c) <- tried, c >= 0.3] of
+          x : _ -> x
+          []    -> fst (foldr1 (\s t -> if snd s >= snd t then s else t) tried)
+      where
+        others = [p | (n, p) <- M.toList ps, n /= a, n /= b]
+        edge = Edge (min a b) (max a b) k
+        tried = [(x, clearance x) | x <- 0 : concat [[size, -size] | size <- [0.25, 0.5, 0.75]]]
+        clearance x = minimum [ sqrt ((u - p) ^ (2 :: Int) + (v - q) ^ (2 :: Int))
+          | (u, v) <- curvePoints ps (M.singleton e0 x) 24 (e0, edge), (p, q) <- others ]
+        e0 = EdgeId 0
 
 -- | The control point of the quadratic curve for an edge with this bend. The
 -- middle of such a curve is half as far out as its control point.

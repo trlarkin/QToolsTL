@@ -69,7 +69,7 @@ commandHelp =
   , ("show", "show the diagram")
   , ("set display svg", "show it as text, svg, tikz or off after each change")
   , ("export FILE.svg", "write one picture, as .svg, .tex or .tikz")
-  , ("tidy", "lay the picture out again")
+  , ("tidy", "lay the picture out like a circuit")
   , ("moves", "number the rules that apply; moves n3 or moves e2 for one place")
   , ("fuse e3; unid n2", "rules split by ; are one step, for undo")
   , ("do 3", "apply a move from the last list")

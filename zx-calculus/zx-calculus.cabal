@@ -31,6 +31,7 @@ library
                       ZX.Circuit.Matrix
                       ZX.Circuit.Convert
                       ZX.Layout
+                      ZX.Layout.Circuit
                       ZX.Render.Labels
                       ZX.Render.Text
                       ZX.Render.Svg

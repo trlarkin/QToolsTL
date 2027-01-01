@@ -14,6 +14,7 @@ import ZX.Circuit.Convert (fromCircuitPlaced)
 import ZX.Circuit.Parser
 import ZX.Diagram
 import ZX.Layout
+import ZX.Layout.Circuit
 import ZX.Parse
 import ZX.Rewrite
 import ZX.Rewrite.Text
@@ -39,9 +40,9 @@ current = stageDiagram . now
 places :: Session -> Layout
 places = stagePlaces . now
 
--- | Lay the current diagram out afresh.
+-- | Lay the current diagram out as a circuit.
 tidy :: Session -> Session
-tidy s = s { now = (now s) { stagePlaces = layout (current s) } }
+tidy s = s { now = (now s) { stagePlaces = circuitLayout (places s) (current s) } }
 
 -- | Change where a node is drawn. The diagram stays the same, so this is not
 -- a step in the history.
