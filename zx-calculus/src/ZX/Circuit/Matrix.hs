@@ -9,7 +9,8 @@ import Data.Maybe (fromMaybe)
 import qualified Data.Set as S
 import QTools.Common.Matrix
 import ZX.Circuit
-import ZX.Phase (Bit, Outcome, angleToDouble)
+import ZX.Condition
+import ZX.Phase (angleToDouble)
 
 -- | Open outputs index rows and open inputs index columns; the lowest qubit is
 -- the leftmost tensor factor. Any measurement results count as 0.
@@ -63,8 +64,7 @@ gateMatrix value live g = case g of
   CZ a b    -> matrix dim dim (\r c -> if r /= c then 0 else if on a c && on b c then -1 else 1)
   Swap a b  -> permute (\k -> if on a k /= on b k then flipQ a (flipQ b k) else k)
   CCX a b c -> permute (\k -> if on a k && on b k then flipQ c k else k)
-  IfX b q   -> if value b then gateMatrix value live (PauliX q) else identity dim
-  IfZ b q   -> if value b then gateMatrix value live (PauliZ q) else identity dim
+  If c g'    -> if holds value c then gateMatrix value live g' else identity dim
   Init _ _    -> notAGate
   Project _ _ -> notAGate
   Measure {}  -> notAGate

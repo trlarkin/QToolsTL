@@ -18,6 +18,7 @@ library
     hs-source-dirs:   src
     build-depends:    array, parsec, transformers, directory
     exposed-modules:  ZX.Phase
+                      ZX.Condition
                       ZX.Parse
                       ZX.Scalar
                       ZX.Diagram

@@ -316,7 +316,8 @@ picture g s = case pointer g of
 -- | Button labels and circuits.
 examples :: [(String, String)]
 examples = [(c, c) | c <- ["cx 0 1; cx 0 1", "h 0; cx 0 1", "x 0; cx 0 1; rz(pi/4) 1; cx 0 1", "ccx 0 1 2"]]
-  ++ [("Teleportation", "init 1; init 2; h 1; cx 1 2; cx 0 1; h 0; measure 0 -> a; measure 1 -> b; x 2 if b; z 2 if a")]
+  ++ [("Teleportation", "init 1; init 2; h 1; cx 1 2; cx 0 1; h 0; measure 0 -> a; measure 1 -> b; x 2 if b; z 2 if a")
+     , ("T gate injection", "init 1 |+>; t 1; cx 0 1; measure 1 -> a; s 0 if a")]
 
 describe :: Diagram -> Selection -> String
 describe d x = case x of

@@ -1,0 +1,7 @@
+# ZX derivation
+circuit qubits 2; init 1 |+>; p(pi/4) 1; cx 0 1; measure 1 -> a; p(pi/2) 0 if a
+fuse e0
+fuse e4
+pi n4 e2
+fuse e3
+fuse e5

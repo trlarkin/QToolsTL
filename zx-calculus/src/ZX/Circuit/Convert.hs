@@ -3,6 +3,7 @@ module ZX.Circuit.Convert (fromCircuit, fromCircuitPlaced) where
 
 import qualified Data.Map.Strict as M
 import ZX.Circuit
+import ZX.Condition (Condition (And))
 import ZX.Diagram (checkDiagram)
 import ZX.Diagram.Internal
 import ZX.Layout (Layout)
@@ -70,10 +71,40 @@ gate g st = case g of
   Init k q  -> half (begin (uncurry Spider (ketSpider k)) q st)
   Project k q -> half (uncurry spider (ketSpider k) q st)
   Measure b q r -> half (spider (case b of { ZBasis -> X; XBasis -> Z }) (bitPhase r) q st)
-  IfX r q   -> spider X (bitPhase r) q st
-  IfZ r q   -> spider Z (bitPhase r) q st
+  If c g'   -> gateIf c g' st
   where half st' = st' { diagram = multiply (sqrt2Pow (-1)) (diagram st') }
         scaled t st' = st' { diagram = multiply (phaseScalar (phase t)) (diagram st') }
+
+-- | A gate that depends on measurements. The diagram is the same for every
+-- outcome, so the gate is written with phases that are 0 when it is off. What
+-- is left then cancels.
+gateIf :: Condition -> Gate -> State -> State
+gateIf c g st = case g of
+  P t q    -> spider Z (on t) q st
+  Rz t q   -> scaled (scaleAngle (-1 / 2) t) (spider Z (on t) q st)
+  Rx t q   -> scaled (scaleAngle (-1 / 2) t) (spider X (on t) q st)
+  PauliX q -> spider X (on (piTimes 1)) q st
+  PauliZ q -> spider Z (on (piTimes 1)) q st
+  PauliY q -> scaled quarter (spider X (on (piTimes 1)) q (spider Z (on (piTimes 1)) q st))
+  -- The Euler decomposition
+  H q      -> scaled (piTimes (-1 / 4)) (spider Z (on quarter) q (spider X (on quarter) q (spider Z (on quarter) q st)))
+  -- xy = (x + y − (x xor y))/2
+  CZ a b   -> gates' [when' (P quarter a), when' (P quarter b), CX a b, when' (P (piTimes (-1 / 2)) b), CX a b]
+  CX a b   -> gates' [H b, when' (CZ a b), H b]
+  Swap a b -> gates' [CX a b, when' (CX b a), CX a b]
+  -- Without its T gates, this circuit cancels to nothing.
+  CCX a b t -> gates' [case x of { P _ _ -> when' x; _ -> x } | x <- toffoli a b t]
+  If c' g' -> gateIf (And c c') g' st
+  Init _ _    -> refused
+  Project _ _ -> refused
+  Measure {}  -> refused
+  where
+    on = phaseIf c
+    quarter = piTimes (1 / 2)
+    when' = If c
+    gates' = foldl (flip gate) st
+    scaled t st' = st' { diagram = multiply (phaseScalar (on t)) (diagram st') }
+    refused = error "checkCircuit refuses this"
 
 ketSpider :: Ket -> (Colour, Phase)
 ketSpider k = case k of

@@ -93,7 +93,7 @@ circuitHelp =
   [ ("init 1", "start qubit 1 in |0>; or init 1 |1>, |+>, |->")
   , ("measure 0 -> a", "end qubit 0 and call the result a")
   , ("measurex 0 -> a", "the same in the X basis")
-  , ("x 2 if a", "correct qubit 2 when a is 1; also z 2 if a")
+  , ("s 2 if a", "any gate, when a is 1; also: if a and not b, or, xor")
   , ("project 0 <0|", "end qubit 0 with a known result (postselection)") ]
 
 pad :: Int -> String -> String
@@ -122,12 +122,12 @@ command = optional (symbol ':') *> (named <|> pure Blank) <* skipMany separator 
       , ("circuit", (PrintCircuit <$ eof) <|> NewCircuit <$> circuitBy separator)
       , ("load", Load <$> file), ("save", Save <$> file), ("export", Export <$> file)
       , ("show", pure Show), ("tidy", pure Tidy)
-      , ("set", keyword "display" *> (SetDisplay <$> choice [d <$ keyword n | (n, d) <- displays]
+      , ("set", exactWord "display" *> (SetDisplay <$> choice [d <$ exactWord n | (n, d) <- displays]
                                        <|> ShowSetting <$ eof))
       , ("moves", Moves <$> optionMaybe (OnNode <$> nodeId <|> OnEdge <$> edgeId))
       , ("do", Do <$> natural), ("undo", Undo <$> option 1 natural), ("redo", Redo <$> option 1 natural)
       , ("history", pure History), ("expand", Expand <$> oneRewrite), ("matrix", pure Matrix), ("check", pure Check) ]
-    keyword k = try (word >>= \w -> if w == k then pure () else parserZero) <?> k
+    exactWord k = try (word >>= \w -> if w == k then pure () else parserZero) <?> k
     file = dropWhileEnd isSpace <$> many1 anyChar <?> "file name"
 
 displays :: [(String, Display)]

@@ -20,7 +20,7 @@ data Action
     -- ^ Remove a self-loop. A Hadamard loop adds π and a factor 1/√2.
   | CopyState EdgeId
     -- ^ Copy a one-legged 0 or π spider through a spider of the other colour.
-    -- The π may be a measurement result aπ, if the other phase is 0 or π.
+    -- The π may be a measurement result aπ.
   | GatherStates [NodeId]
     -- ^ 'CopyState' in reverse: equal one-legged 0 or π spiders become one,
     -- joined to a phase-0 spider of the other colour.

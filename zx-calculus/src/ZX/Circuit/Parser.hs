@@ -4,7 +4,7 @@
 -- > h 0; cx 0 1; rz(pi/4) 1
 -- > qreg q[2]; h q[0]; cx q[0],q[1];
 --
--- > init 1 |+>; measure 0 -> a; x 1 if a
+-- > init 1 |+>; measure 0 -> a; rz(pi/4) 1 if a
 --
 -- Statements end with a semicolon or a new line. Comments start with @//@ or
 -- @#@. Use @qubits 3@ or @qreg q[3]@ before the gates to fix the number of
@@ -70,13 +70,11 @@ statement = do
         g <- p
         let qs = gateQubits g
         when (nub qs /= qs) $ fail (name ++ " uses a qubit twice")
-        Just <$> (keyword "if" *> (bit >>= conditional g) <|> pure g)
+        Just <$> (keyword "if" *> (conditional g =<< condition) <|> pure g)
   where
-    keyword k = try (word >>= \w -> if w == k then pure () else parserZero) <?> ""
-    conditional g b = case g of
-      PauliX q -> pure (IfX b q)
-      PauliZ q -> pure (IfZ b q)
-      _        -> fail "only x and z can depend on a measurement"
+    conditional g c
+      | isGate g  = pure (If c g)
+      | otherwise = fail "init, measure and project cannot depend on a measurement"
     declare r n = do
       old <- getState
       when (old /= Nothing) $ fail "the number of qubits is already set"
@@ -128,8 +126,7 @@ renderCircuit (Circuit n gs) = intercalate "; " (("qubits " ++ show n) : map one
       Init k _      -> " |" ++ ket k ++ ">"
       Project k _   -> " <" ++ ket k ++ "|"
       Measure _ _ b -> " -> " ++ show b
-      IfX b _       -> " if " ++ show b
-      IfZ b _       -> " if " ++ show b
+      If c g'       -> after g' ++ " if " ++ renderCondition c
       _             -> ""
     ket k = [c | (k', c) <- kets, k' == k]
     name g = case g of
@@ -140,4 +137,4 @@ renderCircuit (Circuit n gs) = intercalate "; " (("qubits " ++ show n) : map one
       CX _ _ -> "cx"; CZ _ _ -> "cz"; Swap _ _ -> "swap"; CCX {} -> "ccx"
       Init _ _ -> "init"; Project _ _ -> "project"
       Measure ZBasis _ _ -> "measure"; Measure XBasis _ _ -> "measurex"
-      IfX _ _ -> "x"; IfZ _ _ -> "z"
+      If _ g' -> name g'

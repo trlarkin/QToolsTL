@@ -3,6 +3,7 @@ module ZX.Render.Tikz (renderTikz) where
 
 import Data.List (intercalate)
 import qualified Data.Map.Strict as M
+import Data.Ratio (denominator, numerator)
 import Text.Printf (printf)
 import ZX.Diagram
 import ZX.Layout
@@ -66,11 +67,18 @@ texScalar (Scalar k p)
       (m, False) -> show (2 ^ m :: Integer)
       (m, True)  -> show (2 ^ m :: Integer) ++ "\\sqrt2"
 
--- | Bits first, as in @a\\pi+\\pi/4@.
+-- | As in @3\\mathit{a}\\pi/4+\\pi/2@.
 texPhase :: Phase -> String
-texPhase p = case phaseParts p of
-  ([], a) -> tex (showAngle a)
-  (bs, a) -> intercalate "+" (["\\mathit{" ++ show b ++ "}\\pi" | b <- bs] ++ [tex (showAngle a) | a /= mempty])
+texPhase p = case phaseTerms p of
+  [] -> "0"
+  ts -> intercalate "+" (map term ts)
+  where
+    term ([], a) = tex (showAngle a)
+    term (bs, a@(Angle t r))
+      | r /= 0    = names ++ "(" ++ tex (showAngle a) ++ ")"
+      | otherwise = (if numerator t == 1 then "" else show (numerator t)) ++ names ++ "\\pi"
+                    ++ (if denominator t == 1 then "" else "/" ++ show (denominator t))
+      where names = concat ["\\mathit{" ++ show b ++ "}" | b <- bs]
 
 -- | @3*pi/4@ as @3\\pi/4@.
 tex :: String -> String

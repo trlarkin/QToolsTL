@@ -8,6 +8,7 @@ import Test.Tasty
 import Test.Tasty.HUnit
 import Test.Tasty.QuickCheck (testProperty)
 import ZX.Circuit
+import ZX.Condition
 import ZX.Circuit.Convert (fromCircuit)
 import ZX.Circuit.Matrix (circuitMatrix, circuitMatrixAt)
 import ZX.Circuit.Parser
@@ -46,6 +47,8 @@ main = defaultMain $ testGroup "zx-calculus"
       , testCase "Bell circuit" bell
       , testProperty "states, measurements and corrections convert, for every outcome" openConversion
       , testCase "teleportation" teleports
+      , testCase "each gate under a condition" eachGateIf
+      , testCase "T gate by injection, proved with the rules" injection
       , testCase "each state and measurement" kets
       , testCase "qubits and results are used in order" circuitErrors ]
   , testGroup "session"
@@ -161,8 +164,14 @@ anyRewrite node edge angles = oneof
   where colour = elements [Z, X]
         group = resize 4 (listOf1 node)
 
+genCondition :: [Bit] -> Gen Condition
+genCondition bits = sized' (2 :: Int)
+  where sized' k | k == 0 = Is <$> elements bits
+                 | otherwise = let c = sized' (k - 1)
+                               in oneof [Is <$> elements bits, Not <$> c, And <$> c <*> c, Or <$> c <*> c, Xor <$> c <*> c]
+
 genPhase :: Gen Phase
-genPhase = (<>) <$> angles <*> frequency [(3, pure zeroPhase), (1, bitPhase <$> elements testBits)]
+genPhase = (<>) <$> angles <*> frequency [(3, pure zeroPhase), (1, flip phaseIf (piTimes 1) <$> genCondition testBits), (1, phaseIf <$> genCondition testBits <*> genAngle)]
  where
  angles = frequency
   [ (4, pure zeroPhase), (3, pure piPhase)
@@ -297,7 +306,7 @@ genOpenCircuit = do
       g <- frequency $
         [ (6, elements (gatesOn t qs)) | not (null live) ]
         ++ [ (2, elements [Measure basis q new, Project s q]) | q : _ <- [qs] , length known < 3 ]
-        ++ [ (3, elements [f b q | f <- [IfX, IfZ], b <- known]) | q : _ <- [qs], not (null known) ]
+        ++ [ (3, If <$> genCondition known <*> elements (gatesOn t qs)) | not (null live), not (null known) ]
         ++ [ (3, elements [Init s q | q <- dead]) | let dead = [q | q <- [0 .. n - 1], q `notElem` live], not (null dead) ]
       let (live', known') = case g of
             Measure _ q b -> (filter (/= q) live, b : known)
@@ -315,7 +324,7 @@ openConversion :: Property
 openConversion = withNumTests 500 $ forAll genOpenCircuit $ \c ->
   classify (not (null (circuitBits c))) "has a measurement" $
   classify (any isCorrection (gates c)) "has a correction" (converts c)
-  where isCorrection g = case g of { IfX _ _ -> True; IfZ _ _ -> True; _ -> False }
+  where isCorrection g = case g of { If _ _ -> True; _ -> False }
 
 teleportation :: String
 teleportation = "init 1; init 2; h 1; cx 1 2; cx 0 1; h 0; measure 0 -> a; measure 1 -> b; x 2 if b; z 2 if a"
@@ -331,6 +340,33 @@ teleports = do
   map (\o -> approxEq half (circuitMatrixAt o c)) (outcomes c) @?= [True, True, True, True]
   map (\o -> approxEq half (circuitMatrixAt o plain)) (outcomes c) @?= [True, False, False, False]
   assertBool "diagram" (converts c && converts plain)
+
+-- | Every gate, for every outcome of two measurements.
+eachGateIf :: Assertion
+eachGateIf = mapM_ check [(c, g) | c <- conditions, g <- nub (gatesOn (Angle (7 / 3) (3 / 10)) [2, 0, 1])]
+  where
+    a = Is (Bit "a")
+    b = Is (Bit "b")
+    conditions = [a, Not a, And a b, Or a b, Xor a b]
+    check (c, g) = assertBool (show (c, g)) (converts (Circuit 5
+      [Init Plus 3, Init Plus 4, Measure ZBasis 3 (Bit "a"), Measure ZBasis 4 (Bit "b"), If c g]))
+
+-- | A T gate from a T state, a measurement and a conditional S.
+injection :: Assertion
+injection = do
+  let source = "init 1 |+>; t 1; cx 0 1; measure 1 -> a; s 0 if a"
+      simpler (Rule (ColourChange _)) = False
+      simpler (Rule (Bialgebra _)) = False
+      simpler (Action (SwapState _)) = False
+      simpler _ = True
+      finish d = case filter simpler (validRewrites d) of
+        r : _ -> either (error . show) finish (apply r d)
+        []    -> d
+  c <- either assertFailure pure (parseCircuit source)
+  assertBool "converts" (converts c)
+  d <- finish <$> either assertFailure pure (fromCircuit c)
+  [x | (_, x@(Spider _ _)) <- nodes d] @?= [Spider Z (phase (piTimes (1 / 4)))]
+  scalar d @?= sqrt2Pow (-1) <> phaseScalar (phaseIf (Is (Bit "a")) (piTimes (1 / 4)))
 
 -- | Each state and measurement against its vector.
 kets :: Assertion
@@ -350,7 +386,7 @@ kets = do
 circuitErrors :: Assertion
 circuitErrors = mapM_ check
   [ ("measure 0 -> a; h 0", "after it was measured"), ("h 0; init 0", "still in use")
-  , ("x 0 if a", "comes before a is measured"), ("measure 0 -> a; measure 1 -> a", "both called a")
+  , ("x 0 if a", "before a is measured"), ("measure 0 -> a; measure 1 -> a", "both called a")
   , ("measure 0 -> a; cx 0 1", "after it was measured") ]
   where check (src, want) = case parseCircuit src >>= fromCircuit of
           Left e | want `isInfixOf` e -> pure ()
@@ -395,7 +431,7 @@ parserErrors = mapM_ check
   , ("rz(1/0) 0", "the angle must be"), ("rz(pi/4 0", "column 9"), ("h 9999999999", "too large")
   , ("qreg q[2]; h q[2]", "there is no qubit 2"), ("qreg q[2]; h r[0]", "unknown register")
   , ("qubits 2; h 2", "there is no qubit 2"), ("measure 0", "to name the result"), ("measure 0 -> n2", "unexpected")
-  , ("measure 0 -> a; h 0 if a", "only x and z"), ("init 0 |2>", "expected 0, 1, + or -") ]
+  , ("measure 0 -> a; init 0 if a", "cannot depend"), ("measure 0 -> a; h 1 if b and", "expected"), ("init 0 |2>", "expected 0, 1, + or -") ]
   where check (src, want) = case parseCircuit src of
           Left e | want `isInfixOf` e -> pure ()
           other -> assertFailure (show src ++ " gave " ++ show other)

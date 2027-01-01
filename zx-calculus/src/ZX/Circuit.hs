@@ -3,14 +3,15 @@
 -- A qubit is an open input unless the first thing done to it is 'Init', and an
 -- open output unless the last is 'Measure' or 'Project'.
 module ZX.Circuit
-  ( Circuit (..), Gate (..), Ket (..), Basis (..), gateQubits, checkCircuit
+  ( Circuit (..), Gate (..), Ket (..), Basis (..), gateQubits, isGate, checkCircuit
   , circuitInputs, circuitOutputs, circuitBits, outcomes, isUnitary
   ) where
 
 import Control.Monad (foldM_, forM_, when)
 import Data.List (nub, subsequences)
 import qualified Data.Set as S
-import ZX.Phase (Angle, Bit, Outcome)
+import ZX.Condition
+import ZX.Phase (Angle)
 
 data Circuit = Circuit { qubitCount :: Int, gates :: [Gate] }
   deriving (Eq, Show)
@@ -28,8 +29,7 @@ data Gate
   | Init Ket Int    -- ^ Start a qubit in this state.
   | Project Ket Int -- ^ End a qubit with this result, as in postselection.
   | Measure Basis Int Bit -- ^ End a qubit, and name the result.
-  | IfX Bit Int     -- ^ X̂ if the result is 1
-  | IfZ Bit Int     -- ^ Ẑ if the result is 1
+  | If Condition Gate -- ^ Any gate but the three above, if the condition holds.
   deriving (Eq, Show)
 
 -- | |0⟩, |1⟩, |+⟩ and |−⟩.
@@ -45,11 +45,15 @@ gateQubits g = case g of
   CX a b -> [a, b]; CZ a b -> [a, b]; Swap a b -> [a, b]
   CCX a b c -> [a, b, c]
   Init _ q -> [q]; Project _ q -> [q]; Measure _ q _ -> [q]
-  IfX _ q -> [q]; IfZ _ q -> [q]
+  If _ g' -> gateQubits g'
 
 starts, ends :: Gate -> Bool
 starts g = case g of { Init _ _ -> True; _ -> False }
 ends g = case g of { Project _ _ -> True; Measure {} -> True; _ -> False }
+
+-- | Not a state or a measurement.
+isGate :: Gate -> Bool
+isGate g = not (starts g || ends g)
 
 -- | Qubits with an open input, or an open output, in order.
 circuitInputs, circuitOutputs :: Circuit -> [Int]
@@ -74,19 +78,21 @@ isUnitary c = null [() | g <- gates c, starts g || ends g]
 checkCircuit :: Circuit -> Either String ()
 checkCircuit c@(Circuit n gs) = do
   forM_ gs $ \g -> do
+    when (misplaced g) $ Left (show g ++ ": only a gate can depend on a measurement")
     let qs = gateQubits g
     when (nub qs /= qs) $ Left (show g ++ " uses a qubit twice")
     forM_ qs $ \q -> when (q < 0 || q >= n) $
       Left (show g ++ " uses qubit " ++ show q ++ ", but the circuit has " ++ show n)
   foldM_ step (S.fromList (circuitInputs c), S.empty) gs
   where
+    misplaced g = case g of { If _ g' -> not (isGate g') || misplaced g'; _ -> False }
     step (live, known) g = do
       forM_ (gateQubits g) $ \q -> case (starts g, S.member q live) of
         (True, True)   -> Left ("init " ++ show q ++ ": qubit " ++ show q ++ " is still in use; measure it first")
         (False, False) -> Left ("qubit " ++ show q ++ " is used after it was measured; start it again with init " ++ show q)
         _              -> Right ()
-      forM_ (reads' g) $ \b -> when (S.notMember b known) $
-        Left ("\"if " ++ show b ++ "\" comes before " ++ show b ++ " is measured")
+      forM_ (conditionsOn g) $ \b -> when (S.notMember b known) $
+        Left ("a gate depends on " ++ show b ++ " before " ++ show b ++ " is measured")
       forM_ (writes g) $ \b -> when (S.member b known) $
         Left ("two measurements are both called " ++ show b)
       let qs = S.fromList (gateQubits g)
@@ -94,5 +100,5 @@ checkCircuit c@(Circuit n gs) = do
                 | ends g    = S.difference live qs
                 | otherwise = live
       pure (live', S.union known (S.fromList (writes g)))
-    reads' g = case g of { IfX b _ -> [b]; IfZ b _ -> [b]; _ -> [] }
+    conditionsOn g = case g of { If k g' -> conditionBits k ++ conditionsOn g'; _ -> [] }
     writes g = case g of { Measure _ _ b -> [b]; _ -> [] }

@@ -10,6 +10,7 @@ module ZX.Rules (Rule (..), RuleError (..), applyRule) where
 import Control.Monad (unless, when)
 import Data.List (nub)
 import qualified Data.Map.Strict as M
+import ZX.Condition (constant, times)
 import ZX.Diagram.Internal
 import ZX.Phase
 import ZX.Scalar
@@ -47,7 +48,8 @@ data Rule
   | PiCopy NodeId EdgeId
     -- ^ Push a two-legged π spider along this plain edge, through a spider of
     -- the other colour. That spider's phase α becomes −α, with factor exp(iα).
-    -- The π may be a measurement result aπ, if α is 0 or π.
+    -- The π may depend on measurements, as in aπ. Then α becomes α − 2aα, with
+    -- factor exp(iaα).
   | GatherPi NodeId EdgeId
     -- ^ Every leg of this spider but the given one has a π spider of the other
     -- colour. Replace them with one π on the given leg.
@@ -103,16 +105,13 @@ capLegs :: NodeId -> Node -> [(EdgeId, Edge)] -> Diagram -> ([NodeId], Diagram)
 capLegs n x legs d0 = foldr step ([], d0) legs
   where step leg (ns, d) = let (new, d') = capLeg n x d leg in (new : ns, d')
 
--- | The factor from moving a spider of phase p, which is 0 or π for every
--- outcome, through one of phase q: 1 if p is 0, and exp(iq) if p is π. When p
--- depends on a measurement this is a 'Scalar' only for q = 0 and q = π. Then
--- −q = q, so q itself does not change.
-pauliFactor :: Phase -> Phase -> Result Scalar
-pauliFactor p q
-  | isZero p || isZero q = pure mempty
-  | isPi p    = pure (phaseScalar q)
-  | isPi q    = pure (phaseScalar p)
-  | otherwise = refuse ("phase " ++ show p ++ " depends on a measurement, so it can only pass a spider of phase 0 or pi, not " ++ show q)
+-- | What becomes of phase α when a spider of phase p goes through, and the
+-- factor. Here p is 0 or π for every outcome: where it is π, α becomes −α with
+-- factor exp(iα), and elsewhere nothing changes.
+pushPi :: Phase -> Phase -> (Phase, Scalar)
+pushPi p a = case flips p of
+  Just f  -> (a <> multiplying (times (constant (-2)) f) a, phaseScalar (multiplying f a))
+  Nothing -> (a, mempty)   -- callers check 'isPauli' first
 
 applyRule :: Rule -> Diagram -> Either RuleError Diagram
 applyRule rule d = case rule of
@@ -173,15 +172,15 @@ applyRule rule d = case rule of
     (cm, pm) <- getSpider m d
     require (cm /= c) "the pi spider must meet a spider of the other colour"
     noLoops m d
-    factor <- pauliFactor p pm
     back <- case otherLegs n e d of
       [(e', x')] -> do
         require (otherEnd n x' /= m) "both legs of the pi spider go to the same spider"
         pure e'
       _ -> refuse (show n ++ " must have exactly 2 legs")
-    let (new, d1) = capLegs m (Spider c p) (otherLegs m e d) d
+    let (turned, factor) = pushPi p pm
+        (new, d1) = capLegs m (Spider c p) (otherLegs m e d) d
         d2 = foldr (\a -> addEdge m a Plain) d1 new
-    pure . multiply factor . setNode m (Spider cm (if isPi p then negatePhase pm else pm))
+    pure . multiply factor . setNode m (Spider cm turned)
          . deleteNode n . adjustEdge (moveEnd n m) back $ deleteEdge e d2
 
   Bialgebra e -> do
@@ -245,13 +244,13 @@ applyRule rule d = case rule of
     let pis = map fst found
         q = case found of { ((_, a) : _) -> a; [] -> piPhase }
         names = [n | (n, _, _) <- pis]
-    factor <- pauliFactor q p
+        (turned, factor) = pushPi q p
     require (all (\(_, _, g) -> all (`notElem` names) [otherEnd n y | (n, _, _) <- pis, (g', y) <- incident n d, g' == g]) pis)
       "two of the pi spiders are joined to each other"
     let strip (n, f, g) = deleteNode n . adjustEdge (moveEnd n m) g . deleteEdge f
         d1 = foldr strip d pis
         (new, d2) = addNode (Spider (opposite c) q) d1
-    pure . multiply factor . addEdge m new Plain . setNode m (Spider c (if isPi q then negatePhase p else p))
+    pure . multiply factor . addEdge m new Plain . setNode m (Spider c turned)
          $ adjustEdge (moveEnd m new) e d2
 
   CopyZero e -> do
@@ -322,11 +321,11 @@ applyRule rule d = case rule of
   RemoveScalar n -> do
     (_, p) <- getSpider n d
     require (degree n d == 0) (show n ++ " still has legs")
-    amount <- case () of
-      _ | isZero p                    -> pure (sqrt2Pow 2)
-        | p == quarterTurn             -> pure (sqrt2Pow 1 <> phaseScalar (phase (piTimes (1 / 4))))
-        | p == negatePhase quarterTurn -> pure (sqrt2Pow 1 <> phaseScalar (phase (piTimes (-1 / 4))))
-        | otherwise -> refuse ("a spider without legs can be removed only if its phase is 0, pi/2 or -pi/2, not " ++ show p)
+    amount <- case flips (p <> negatePhase quarterTurn) of
+      _ | isZero p -> pure (sqrt2Pow 2)
+      -- The phase is π/2, or −π/2 where f is 1.
+      Just f -> pure (sqrt2Pow 1 <> phaseScalar (phase (piTimes (1 / 4)) <> multiplying f (phase (piTimes (-1 / 2)))))
+      Nothing -> refuse ("a spider without legs can be removed only if its phase is 0, pi/2 or -pi/2, not " ++ show p)
     pure (multiply amount (deleteNode n d))
 
 -- | π\/2
