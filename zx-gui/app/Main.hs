@@ -33,6 +33,8 @@ data Gui = Gui
   , stale    :: Bool       -- ^ the picture is behind the pointer
   , splitOff :: [EdgeId]   -- ^ legs ticked for unfuse
   , view     :: Frame
+  , scaling  :: Double     -- ^ how large the diagram is shown, 1 for normal
+  , fitting  :: Bool       -- ^ keep the whole diagram in the window
   , messages :: [String]   -- ^ newest first
   }
 
@@ -56,7 +58,7 @@ main = do
     _   -> putStrLn "usage: zx-gui [FILE]   (a circuit, an OpenQASM 2 file, or a saved derivation)"
   where
     run file = do
-      let fresh = Gui (quiet initial) Nothing Up False False [] (Frame 0 0 9 4) []
+      let fresh = Gui (quiet initial) Nothing Up False False [] (Frame 0 0 9 4) 1 False []
       -- One state for the program, so reloading the page keeps the work.
       gui <- newMVar =<< maybe pure (\f -> execute ("load " ++ f)) file fresh
       port <- maybe "8023" id <$> lookupEnv "PORT"
@@ -101,6 +103,8 @@ page gui w = void $ do
   logArea <- UI.pre # set UI.id_ "log"
   entry   <- UI.input # set UI.id_ "entry" # set (attr "placeholder") "Type a command, such as: circuit h 0; cx 0 1   (help lists them all)"
                       # set (attr "autocomplete") "off"
+  size    <- UI.button # set text "100%" # set (attr "title") "Normal size"
+  whole   <- UI.button # set text "Fit" # set (attr "title") "Keep the whole diagram in view"
   bar     <- UI.div # set UI.id_ "bar" #+ [UI.span # set text "ZX calculus"]
 
   let
@@ -111,9 +115,37 @@ page gui w = void $ do
     command :: String -> UI ()
     command line = change $ \g -> do
       g' <- liftIO (execute line g)
-      g' <$ drawAll g'
+      drawAll g'
 
-    drawAll g = draw g >> drawSide g >> drawLog g
+    drawAll g0 = do
+      g <- fit g0
+      g <$ (draw g >> drawSide g >> drawLog g)
+
+    -- Scroll position and size of the view, in pixels.
+    viewBox :: UI ((Double, Double), (Double, Double))
+    viewBox = do
+      answer <- callFunction (ffi "[%1.scrollLeft, %1.scrollTop, %1.offsetWidth, %1.offsetHeight].join(' ')" view')
+      pure $ case map read (words answer) of
+        [x, y, wide, high] -> ((x, y), (wide, high))
+        _ -> ((0, 0), (0, 0))
+
+    -- Small diagrams are not enlarged.
+    fit g | not (fitting g) = pure g
+          | otherwise = do
+      (_, (wide, high)) <- viewBox
+      let f = view g
+          s = minimum [1, (wide - 1) / (unit * frameWidth f), (high - 1) / (unit * frameHeight f)]
+      pure g { scaling = max smallest s }
+
+    -- Change the size and keep the middle of the view where it is.
+    resize f = change $ \g -> do
+      ((x, y), (wide, high)) <- viewBox
+      let g' = g { scaling = max smallest (min 4 (f (scaling g))), fitting = False }
+          r = scaling g' / scaling g
+      draw g'
+      runFunction (ffi "%1.scrollTo(%2, %3)" view' ((x + wide / 2) * r - wide / 2) ((y + high / 2) * r - high / 2))
+      pure g'
+    smallest = 0.05
 
     draw g = case session (repl g) of
       Nothing -> void $ element canvas # set html
@@ -122,6 +154,8 @@ page gui w = void $ do
         let (shown, look, note) = picture g s
         void $ element canvas # set html (renderSvgWith look (S.places shown) (S.current shown))
         void $ element status # set text note
+        void $ element size # set text (show (round (100 * scaling g) :: Int) ++ "%")
+        void $ element whole # set UI.class_ (if fitting g then "on" else "")
 
     drawLog g = do
       void $ element logArea # set text (unlines (reverse (take 200 (messages g))))
@@ -197,7 +231,8 @@ page gui w = void $ do
       choices <- UI.div #+ map element picks
       heading "Split off a spider with these legs" [choices, amount, go]
 
-    point (x, y) g = (x / unit + left (view g), y / unit + top (view g)) :: Point
+    point (x, y) g = (x / u + left (view g), y / u + top (view g)) :: Point
+      where u = unit * scaling g
 
   -- Buttons and the command line
   bs <- mapM (uncurry button) [("Undo", "undo"), ("Redo", "redo"), ("Tidy", "tidy"), ("Check", "check")]
@@ -205,7 +240,13 @@ page gui w = void $ do
   on UI.click free $ const $ change $ \g -> do
     let g' = g { arrange = not (arrange g) }
     g' <$ (element free # set UI.class_ (if arrange g' then "on" else ""))
-  _ <- element bar #+ map element (bs ++ [free])
+  smaller <- UI.button # set text "−" # set (attr "title") "Zoom out"
+  larger  <- UI.button # set text "+" # set (attr "title") "Zoom in"
+  on UI.click smaller (const (resize (/ 1.25)))
+  on UI.click larger (const (resize (* 1.25)))
+  on UI.click size (const (resize (const 1)))
+  on UI.click whole $ const $ change $ \g -> drawAll g { fitting = not (fitting g) }
+  _ <- element bar #+ map element (bs ++ [free, smaller, size, larger, whole])
   on UI.keydown entry $ \key -> when (key == 13) $ do
     line <- get value entry
     when (any (/= ' ') line) $ do
@@ -226,8 +267,7 @@ page gui w = void $ do
   on UI.mouseup canvas $ \at -> change $ \g -> case session (repl g) of
     Just s -> do
       g' <- liftIO (letGo s (follow (point at g) g))
-      let g'' = g' { pointer = Up, stale = False }
-      g'' <$ drawAll g''
+      drawAll g' { pointer = Up, stale = False }
     Nothing -> pure g
   -- The first of the two clicks has selected the spider.
   on (domEvent "dblclick") canvas $ const $ change $ \g -> case (session (repl g), selected g) of
@@ -235,7 +275,7 @@ page gui w = void $ do
       g' <- if arrange g
         then pure g { messages = "Turn off Arrange to change colours." : messages g }
         else liftIO (execute (renderStep [Rule (ColourChange n)]) g)
-      g' <$ drawAll g'
+      drawAll g'
     _ -> pure g
   on UI.leave canvas $ const $ change $ \g -> case pointer g of
     Up -> pure g
@@ -251,7 +291,7 @@ page gui w = void $ do
   center <- UI.div # set UI.id_ "center" #+ map element [view', status, logArea, entry]
   _ <- getBody w #+ [element bar, UI.div # set UI.id_ "main" #+ [element center, element side]]
   -- A reload can interrupt a drag.
-  change $ \g -> let g' = g { pointer = Up, stale = False } in g' <$ drawAll g'
+  change $ \g -> drawAll g { pointer = Up, stale = False }
   _ <- element free # set UI.class_ ""
   change $ \g -> pure g { arrange = False }
   UI.setFocus entry
@@ -308,7 +348,7 @@ picture g s = case pointer g of
     Just (Group ns)       -> (s, look (M.fromList [(n, Selected) | n <- ns]), "")
     Nothing               -> (s, look M.empty, "")
   where
-    look marks = Look (view g) marks Nothing []
+    look marks = Look (view g) marks Nothing [] (scaling g)
     -- Nodes that are new or that carry something else now.
     changed after = [n | (n, x) <- nodes (S.current after), lookupNode n (S.current s) /= Just x]
     -- An id such as n2 keeps its small letter.

@@ -24,6 +24,7 @@ headers first (`sudo apt install zlib1g-dev`).
 | Double-click a spider | It changes colour, and each leg gains or loses a Hadamard |
 | Drag a loop around a group, starting on empty space | What the rules can do with that group |
 | Turn on **Arrange**, then drag | Moves things freely, for looks only |
+| Press **−**, **+** or **Fit** | Zooms. **Fit** keeps the whole diagram in the window until you press it again or zoom, and **100%** is the normal size |
 
 The picture shows the result before you let go, and going back cancels it. One
 drag does one step.

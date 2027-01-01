@@ -693,7 +693,7 @@ stepsTogether = do
 labelsClear :: Property
 labelsClear = forAll genDiagram $ \d -> forAll (choose (0.2, 1)) $ \squeeze ->
   let ps = M.map (\(x, y) -> (x * squeeze, y * squeeze)) (layout d)
-      (spiders, texts) = svgBoxes (Look (fitFrame ps) M.empty Nothing []) ps d
+      (spiders, texts) = svgBoxes (Look (fitFrame ps) M.empty Nothing [] 1) ps d
       clashes = [ (s, t) | (i, (s, a)) <- zip [0 :: Int ..] texts, (t, b) <- drop (i + 1) texts, overlaps a b ]
              ++ [ (s, "a spider") | (s, a) <- texts, any (overlaps a) spiders ]
   in clashes === []

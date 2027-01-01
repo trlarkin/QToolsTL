@@ -18,7 +18,7 @@ import ZX.Scalar (prettyScalar)
 renderSvg :: Layout -> Diagram -> String
 renderSvg ps d = concat
   [ printf "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 %.0f %.0f\" width=\"%.0f\" height=\"%.0f\">\n<rect width=\"100%%\" height=\"100%%\" fill=\"#ffffff\"/>\n" w h w h
-  , renderSvgWith (Look whole M.empty Nothing []) ps d
+  , renderSvgWith (Look whole M.empty Nothing [] 1) ps d
   , printf "<text class=\"scalar\" x=\"16\" y=\"%.0f\" font-family=\"sans-serif\" font-size=\"14\" fill=\"#111111\">%s</text>\n</svg>\n" (h - 14) caption ]
   where
     whole = fitFrame ps
@@ -46,11 +46,12 @@ data Mark = Selected | Accepts | Refuses deriving (Eq, Show)
 
 data Look = Look { frame :: Frame, nodeMarks :: M.Map NodeId Mark, selectedEdge :: Maybe EdgeId
                  , lasso :: [Point]   -- ^ a loop being drawn
+                 , zoom :: Double     -- ^ size on the page, 1 for normal
                  }
 
 renderSvgWith :: Look -> Layout -> Diagram -> String
 renderSvgWith look ps d = unlines $
-  [ printf "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 %.0f %.0f\" width=\"%.0f\" height=\"%.0f\" font-family=\"sans-serif\" text-anchor=\"middle\">" w h w h
+  [ printf "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 %.0f %.0f\" width=\"%.0f\" height=\"%.0f\" font-family=\"sans-serif\" text-anchor=\"middle\">" w h (zoom look * w) (zoom look * h)
   , "<rect width=\"100%\" height=\"100%\" fill=\"#ffffff\"/>" ]
   ++ map edgeLine (edges d) ++ map node (nodes d) ++ map drawLabel (labelsOf look ps d) ++ loop ++ ["</svg>"]
   where
