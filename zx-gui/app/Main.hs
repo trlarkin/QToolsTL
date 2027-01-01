@@ -92,7 +92,10 @@ page gui w = void $ do
   css <- mkElement "style" # set html styles
   _ <- getHead w #+ [element css]
 
+  -- Mouse positions are measured from the corner of the canvas. So the canvas
+  -- must move when the view scrolls, and the box around it does the scrolling.
   canvas  <- UI.div # set UI.id_ "canvas"
+  view'   <- UI.div # set UI.id_ "view" #+ [element canvas]
   status  <- UI.div # set UI.id_ "status"
   side    <- UI.div # set UI.id_ "side"
   logArea <- UI.pre # set UI.id_ "log"
@@ -245,7 +248,7 @@ page gui w = void $ do
   UI.start clock
   on UI.disconnect w (const (UI.stop clock))
 
-  center <- UI.div # set UI.id_ "center" #+ map element [canvas, status, logArea, entry]
+  center <- UI.div # set UI.id_ "center" #+ map element [view', status, logArea, entry]
   _ <- getBody w #+ [element bar, UI.div # set UI.id_ "main" #+ [element center, element side]]
   -- A reload can interrupt a drag.
   change $ \g -> let g' = g { pointer = Up, stale = False } in g' <$ drawAll g'
@@ -333,7 +336,8 @@ styles = unlines
   , "#bar span { font-weight: bold; margin-right: 12px; }"
   , "#main { flex: 1; display: flex; min-height: 0; }"
   , "#center { flex: 1; display: flex; flex-direction: column; min-width: 0; }"
-  , "#canvas { flex: 1; overflow: auto; background: #fff; user-select: none; cursor: default; }"
+  , "#view { flex: 1; overflow: auto; background: #fff; }"
+  , "#canvas { width: max-content; min-width: 100%; min-height: 100%; user-select: none; cursor: default; }"
   , "#canvas svg { display: block; }"
   , "#status { height: 22px; padding: 4px 12px; background: #fff; }"
   , "#log { height: 130px; margin: 0; padding: 8px 12px; overflow: auto; background: #111827; color: #e5e7eb; font-size: 13px; }"
